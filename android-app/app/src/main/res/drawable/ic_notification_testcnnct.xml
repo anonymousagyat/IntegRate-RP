@@ -1,0 +1,10 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Testcnnct Host Companion Status Bar Notification Icon -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M17,1.01 L7,1 C5.9,1 5,1.9 5,3 L5,21 C5,22.1 5.9,23 7,23 L17,23 C18.1,23 19,22.1 19,21 L19,3 C19,1.9 18.1,1.01 17,1.01 Z M17,19 L7,19 L7,5 L17,5 L17,19 Z M12,18 C12.55,18 13,17.55 13,17 C13,16.45 12.55,16 12,16 C11.45,16 11,16.45 11,17 C11,17.55 11.45,18 12,18 Z" />
+</vector>

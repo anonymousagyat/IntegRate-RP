@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Integ®ate-RP</string>
+    <string name="accessibility_service_label">Integ®ate-RP Remote Control</string>
+    <string name="accessibility_service_desc">Enables seamless zero-popup remote control and screen mirror from your paired PC.</string>
+</resources>

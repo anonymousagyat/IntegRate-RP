@@ -1,0 +1,554 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Integ®ate-RP - Hardware Camera Monitor</title>
+    <link rel="stylesheet" href="style.css">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --bg-obsidian: #090D16;
+            --surface-card: #0F172A;
+            --surface-elevated: #1E293B;
+            --border-subtle: rgba(255, 255, 255, 0.08);
+            --border-highlight: rgba(245, 158, 11, 0.25);
+            --accent-amber: #F59E0B;
+            --accent-amber-hover: #D97706;
+            --accent-lavender: #C4B5FD;
+            --accent-violet: #8B5CF6;
+            --emerald-live: #10B981;
+            --rose-offline: #EF4444;
+            --text-main: #F8FAFC;
+            --text-muted: #94A3B8;
+        }
+
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+
+        body {
+            background-color: var(--bg-obsidian);
+            color: var(--text-main);
+            font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+            overflow-x: hidden;
+            cursor: default;
+        }
+
+        /* Top Navigation Header */
+        .camera-header {
+            background: rgba(15, 23, 42, 0.85);
+            backdrop-filter: blur(12px);
+            border-bottom: 1px solid var(--border-subtle);
+            padding: 12px 24px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            z-index: 100;
+        }
+
+        .header-left {
+            display: flex;
+            align-items: center;
+            gap: 16px;
+        }
+
+        .btn-back-nav {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            color: var(--text-muted);
+            text-decoration: none;
+            font-size: 13px;
+            font-weight: 600;
+            padding: 6px 12px;
+            border-radius: 8px;
+            background: rgba(255, 255, 255, 0.04);
+            border: 1px solid var(--border-subtle);
+            transition: all 0.2s ease;
+        }
+
+        .btn-back-nav:hover {
+            color: var(--text-main);
+            background: rgba(255, 255, 255, 0.08);
+            border-color: var(--accent-amber);
+        }
+
+        .camera-brand-title {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .brand-icon {
+            width: 32px;
+            height: 32px;
+            border-radius: 8px;
+            background: linear-gradient(135deg, rgba(245, 158, 11, 0.2), rgba(139, 92, 246, 0.2));
+            border: 1px solid var(--border-highlight);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: var(--accent-amber);
+        }
+
+        .camera-brand-title h1 {
+            font-size: 15px;
+            font-weight: 700;
+            letter-spacing: -0.01em;
+            color: var(--text-main);
+        }
+
+        .camera-brand-title span.tag {
+            font-size: 10px;
+            font-weight: 700;
+            text-transform: uppercase;
+            padding: 2px 7px;
+            border-radius: 12px;
+            background: rgba(245, 158, 11, 0.15);
+            color: var(--accent-amber);
+            border: 1px solid rgba(245, 158, 11, 0.3);
+            margin-left: 6px;
+        }
+
+        .header-meta {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+
+        .status-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 7px;
+            padding: 5px 12px;
+            border-radius: 20px;
+            font-size: 12px;
+            font-weight: 600;
+            background: rgba(16, 185, 129, 0.12);
+            color: var(--emerald-live);
+            border: 1px solid rgba(16, 185, 129, 0.25);
+        }
+
+        .status-pill.offline {
+            background: rgba(239, 68, 68, 0.12);
+            color: var(--rose-offline);
+            border-color: rgba(239, 68, 68, 0.25);
+        }
+
+        .pulse-dot {
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            background: var(--emerald-live);
+            box-shadow: 0 0 8px var(--emerald-live);
+            animation: pulse-glow 2s infinite;
+        }
+
+        .status-pill.offline .pulse-dot {
+            background: var(--rose-offline);
+            box-shadow: 0 0 8px var(--rose-offline);
+            animation: none;
+        }
+
+        @keyframes pulse-glow {
+            0%, 100% { opacity: 1; transform: scale(1); }
+            50% { opacity: 0.5; transform: scale(0.85); }
+        }
+
+        .lens-badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 5px 12px;
+            border-radius: 20px;
+            font-size: 12px;
+            font-weight: 600;
+            background: rgba(196, 181, 253, 0.12);
+            color: var(--accent-lavender);
+            border: 1px solid rgba(196, 181, 253, 0.25);
+        }
+
+        /* Viewport Stage */
+        .camera-stage {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            padding: 20px;
+            position: relative;
+        }
+
+        .viewfinder-wrapper {
+            position: relative;
+            background: #000;
+            border-radius: 18px;
+            overflow: hidden;
+            border: 1px solid var(--border-subtle);
+            box-shadow: 0 20px 50px rgba(0, 0, 0, 0.7), 0 0 0 1px rgba(255, 255, 255, 0.05);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            max-width: 90vw;
+            max-height: 78vh;
+            aspect-ratio: 4 / 3;
+            transition: transform 0.22s cubic-bezier(0.4, 0, 0.2, 1), filter 0.2s ease, opacity 0.2s ease;
+            will-change: transform, filter;
+        }
+
+        .viewfinder-wrapper.flipping {
+            transform: perspective(800px) rotateY(180deg) scale(0.96);
+            filter: blur(4px) brightness(0.85);
+            opacity: 0.85;
+        }
+
+        #cameraCanvas {
+            max-width: 100%;
+            max-height: 100%;
+            display: block;
+            object-fit: contain;
+            transition: transform 0.2s ease;
+        }
+
+        #cameraCanvas.mirrored {
+            transform: scaleX(-1);
+        }
+
+        /* Viewfinder HUD Overlays */
+        .hud-overlay {
+            position: absolute;
+            pointer-events: none;
+            z-index: 10;
+        }
+
+        .hud-top-left {
+            top: 14px;
+            left: 14px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .hud-pill {
+            background: rgba(9, 13, 22, 0.75);
+            backdrop-filter: blur(8px);
+            padding: 4px 10px;
+            border-radius: 6px;
+            font-size: 11px;
+            font-family: 'JetBrains Mono', monospace;
+            font-weight: 500;
+            color: var(--text-main);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+        }
+
+        .hud-top-right {
+            top: 14px;
+            right: 14px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .torch-indicator {
+            display: none;
+            color: var(--accent-amber);
+            background: rgba(245, 158, 11, 0.15);
+            border-color: rgba(245, 158, 11, 0.3);
+        }
+
+        .torch-indicator.active {
+            display: inline-flex;
+        }
+
+        /* Screen Paused or Loading Overlay */
+        .camera-loading-overlay {
+            position: absolute;
+            inset: 0;
+            background: rgba(9, 13, 22, 0.92);
+            backdrop-filter: blur(10px);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 14px;
+            z-index: 20;
+            transition: opacity 0.2s ease;
+        }
+
+        .loading-spinner {
+            width: 44px;
+            height: 44px;
+            border: 3px solid rgba(245, 158, 11, 0.2);
+            border-top-color: var(--accent-amber);
+            border-radius: 50%;
+            animation: spin 0.8s linear infinite;
+        }
+
+        @keyframes spin {
+            to { transform: rotate(360deg); }
+        }
+
+        .loading-title {
+            font-size: 16px;
+            font-weight: 700;
+            color: var(--text-main);
+        }
+
+        .loading-desc {
+            font-size: 13px;
+            color: var(--text-muted);
+            max-width: 320px;
+            text-align: center;
+            line-height: 1.5;
+        }
+
+        /* Bottom Floating Control Dock */
+        .camera-dock {
+            background: rgba(15, 23, 42, 0.9);
+            backdrop-filter: blur(16px);
+            border: 1px solid var(--border-subtle);
+            border-radius: 20px;
+            padding: 10px 16px;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.05);
+            margin-top: 18px;
+            z-index: 50;
+        }
+
+        .btn-dock {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
+            padding: 9px 16px;
+            border-radius: 12px;
+            font-size: 13px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.2s ease;
+            border: 1px solid var(--border-subtle);
+            background: rgba(255, 255, 255, 0.04);
+            color: var(--text-main);
+            outline: none;
+            user-select: none;
+        }
+
+        .btn-dock:hover:not(:disabled) {
+            background: rgba(255, 255, 255, 0.08);
+            border-color: rgba(255, 255, 255, 0.15);
+            transform: translateY(-1px);
+        }
+
+        .btn-dock:active:not(:disabled) {
+            transform: translateY(0);
+        }
+
+        .btn-dock:disabled {
+            opacity: 0.45;
+            cursor: not-allowed;
+            transform: none;
+        }
+
+        .btn-flip {
+            background: linear-gradient(135deg, rgba(245, 158, 11, 0.15), rgba(217, 119, 6, 0.15));
+            border-color: rgba(245, 158, 11, 0.35);
+            color: var(--accent-amber);
+        }
+
+        .btn-flip:hover:not(:disabled) {
+            background: linear-gradient(135deg, rgba(245, 158, 11, 0.25), rgba(217, 119, 6, 0.25));
+            border-color: var(--accent-amber);
+            color: #FFF;
+        }
+
+        .btn-snapshot {
+            background: linear-gradient(135deg, #059669, #10B981);
+            border: none;
+            color: #FFF;
+            box-shadow: 0 4px 14px rgba(16, 185, 129, 0.3);
+        }
+
+        .btn-snapshot:hover:not(:disabled) {
+            background: linear-gradient(135deg, #047857, #059669);
+            box-shadow: 0 6px 18px rgba(16, 185, 129, 0.45);
+            color: #FFF;
+        }
+
+        .btn-torch.active {
+            background: rgba(245, 158, 11, 0.2);
+            border-color: var(--accent-amber);
+            color: var(--accent-amber);
+        }
+
+        .dock-separator {
+            width: 1px;
+            height: 24px;
+            background: var(--border-subtle);
+            margin: 0 2px;
+        }
+
+        /* Snapshot Toast */
+        .toast-banner {
+            position: fixed;
+            bottom: 24px;
+            right: 24px;
+            background: var(--surface-card);
+            border: 1px solid var(--border-highlight);
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6);
+            border-radius: 12px;
+            padding: 12px 18px;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            font-size: 13px;
+            font-weight: 500;
+            color: var(--text-main);
+            z-index: 200;
+            transform: translateY(100px);
+            opacity: 0;
+            transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+        }
+
+        .toast-banner.show {
+            transform: translateY(0);
+            opacity: 1;
+        }
+
+        .toast-icon {
+            color: var(--emerald-live);
+        }
+    </style>
+</head>
+<body>
+
+    <!-- Header Navigation Bar -->
+    <header class="camera-header">
+        <div class="header-left">
+            <a href="/" class="btn-back-nav">
+                <i data-lucide="arrow-left" class="ui-icon-xs"></i>
+                <span>Dashboard</span>
+            </a>
+            <div class="camera-brand-title">
+                <div class="brand-icon">
+                    <i data-lucide="camera" style="width: 18px; height: 18px;"></i>
+                </div>
+                <h1>Integ®ate-RP Camera Monitor</h1>
+                <span class="tag">Hardware Feed</span>
+            </div>
+        </div>
+
+        <div class="header-meta">
+            <div id="lensBadge" class="lens-badge">
+                <i data-lucide="video" class="ui-icon-xs"></i>
+                <span id="lblLens">Rear Camera</span>
+            </div>
+            <div id="statusPill" class="status-pill">
+                <span class="pulse-dot"></span>
+                <span id="lblStatus">Connecting...</span>
+            </div>
+        </div>
+    </header>
+
+    <!-- Main Viewfinder Stage -->
+    <main class="camera-stage">
+        <div class="viewfinder-wrapper" id="viewfinderWrapper">
+            <!-- HUD Overlays -->
+            <div class="hud-overlay hud-top-left">
+                <div class="hud-pill">
+                    <i data-lucide="aperture" class="ui-icon-xs"></i>
+                    <span id="hudResolution">-- x --</span>
+                </div>
+                <div class="hud-pill">
+                    <span id="hudFps">0 FPS</span>
+                </div>
+            </div>
+
+            <div class="hud-overlay hud-top-right">
+                <div id="hudTorch" class="hud-pill torch-indicator">
+                    <i data-lucide="flashlight" class="ui-icon-xs"></i>
+                    <span>Torch Active</span>
+                </div>
+            </div>
+
+            <!-- Viewfinder Live Canvas -->
+            <canvas id="cameraCanvas" width="640" height="480"></canvas>
+
+            <!-- Loading / Error Overlay -->
+            <div id="cameraLoadingOverlay" class="camera-loading-overlay">
+                <div class="loading-spinner" id="loadingSpinner"></div>
+                <h3 class="loading-title" id="loadingTitle">Connecting to Camera Feed...</h3>
+                <p class="loading-desc" id="loadingDesc">Establishing stream with Integ®ate-RP companion on your phone.</p>
+                <button id="btnResumeStream" class="btn-dock btn-snapshot" style="display: none; margin-top: 6px;">
+                    <i data-lucide="play" class="ui-icon-xs"></i>
+                    <span>Resume Camera</span>
+                </button>
+                <button id="btnRetryStream" class="btn-dock" style="display: none; margin-top: 6px;">
+                    <i data-lucide="refresh-cw" class="ui-icon-xs"></i>
+                    <span>Retry Camera Feed</span>
+                </button>
+            </div>
+        </div>
+
+        <!-- Floating Controls Dock -->
+        <div class="camera-dock">
+            <button id="btnFlipCamera" class="btn-dock btn-flip" title="Switch between Front and Rear Camera Lenses">
+                <i data-lucide="refresh-cw" class="ui-icon-xs" id="iconFlip"></i>
+                <span id="lblFlip">Flip to Front Camera</span>
+            </button>
+
+            <button id="btnToggleTorch" class="btn-dock btn-torch" title="Toggle Rear Camera Flashlight">
+                <i data-lucide="flashlight" class="ui-icon-xs"></i>
+                <span id="lblTorch">Flashlight: OFF</span>
+            </button>
+
+            <div class="dock-separator"></div>
+
+            <button id="btnTakeSnapshot" class="btn-dock btn-snapshot" title="Save snapshot to your computer">
+                <i data-lucide="camera" class="ui-icon-xs"></i>
+                <span>Take Snapshot</span>
+            </button>
+
+            <div class="dock-separator"></div>
+
+            <button id="btnToggleMirror" class="btn-dock" title="Mirror Front Camera Preview horizontally">
+                <i data-lucide="flip-horizontal" class="ui-icon-xs"></i>
+                <span id="lblMirror">Mirror: OFF</span>
+            </button>
+
+            <button id="btnToggleFullscreen" class="btn-dock" title="Enter Fullscreen Monitor">
+                <i data-lucide="maximize" class="ui-icon-xs"></i>
+                <span>Fullscreen</span>
+            </button>
+
+            <div class="dock-separator"></div>
+
+            <button id="btnStopCamera" class="btn-dock btn-stop" title="Stop camera and turn off sensor" style="color: #F87171; border-color: rgba(239, 68, 68, 0.3);">
+                <i data-lucide="power" class="ui-icon-xs"></i>
+                <span id="lblStop">Stop Camera</span>
+            </button>
+        </div>
+    </main>
+
+    <!-- Snapshot Notification Toast -->
+    <div id="toastBanner" class="toast-banner">
+        <i data-lucide="check-circle" class="toast-icon ui-icon-sm"></i>
+        <span id="toastMessage">Snapshot saved successfully!</span>
+    </div>
+
+    <script src="lucide.min.js"></script>
+    <script src="camera.js"></script>
+</body>
+</html>

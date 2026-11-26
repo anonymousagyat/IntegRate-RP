@@ -1,0 +1,15 @@
+{
+  "setupCompleted": false,
+  "ownerName": "",
+  "controllerTitle": "Integ®ate-RP",
+  "phoneIp": "",
+  "phonePort": 2019,
+  "networkMode": "cloudflare_quick",
+  "customPublicUrl": "",
+  "cloudflareTunnelToken": "",
+  "tailscaleHost": "",
+  "lanIpOverride": "",
+  "signalHost": "",
+  "firebaseDbHost": "",
+  "fps": 30
+}

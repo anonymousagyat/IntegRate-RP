@@ -1,0 +1,40 @@
+# Node dependencies & logs
+pc-controller/node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Android & Gradle build artifacts
+.gradle/
+**/build/
+android-app/.idea/
+android-app/.gradle/
+android-app/local.properties
+*.apk
+*.aab
+*.dex
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+*.swp
+*.log
+
+# Downloaded / compiled binaries & local helper tools
+pc-controller/tools/cloudflared
+pc-controller/tools/cloudflared.exe
+*.exe
+dist/
+AppEditor.bat
+AppEditor.spec
+tools/
+GEMINI.md
+
+# Runtime state, device fleet, recordings & user config
+app_icons/
+pc-controller/config.json
+pc-controller/fleet_registry.json
+pc-controller/blocked_devices.json
+pc-controller/downloads_history.json
+pc-controller/recordings/
+pc-controller/tunnel_url.txt
