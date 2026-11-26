@@ -1,67 +1,138 @@
-# Integ®ate-RP (Connect-UniDirectional)
+<div align="center">
 
-Autonomous, unidirectional **PC-controls-Android** companion console over local Wi-Fi, USB ADB, Tailscale/VPN, Cloudflare Tunnels, or custom reverse tunnels.
+<img src="pc-controller/public/logo.png" width="92" alt="Integ®ate-RP Logo" />
+
+# Integ®ate-RP
+
+**Unidirectional PC-to-Android Command Center** — control, mirror, explore, automate, and communicate with your Android devices from any browser over **USB, Wi-Fi LAN, Tailscale VPN, or Cloudflare Tunnels**.
+
+[![Version](https://img.shields.io/badge/Version-v2.1.0-F59E0B?style=flat-square)](https://github.com/anonymousagyat/IntegRate-RP/releases)
+[![Releases](https://img.shields.io/github/v/release/anonymousagyat/IntegRate-RP?style=flat-square&color=C4B5FD)](https://github.com/anonymousagyat/IntegRate-RP/releases/latest)
+[![Node.js](https://img.shields.io/badge/Server-Node.js%20%2B%20Express-F59E0B?style=flat-square)](#quick-start)
+[![Android](https://img.shields.io/badge/Android-SDK%2026%2B%20(Kotlin)-C4B5FD?style=flat-square)](#2-install-the-android-companion-app)
+[![License](https://img.shields.io/badge/License-MIT-94A3B8?style=flat-square)](LICENSE)
+
+</div>
 
 ---
 
-## Key Features
+## Overview
 
-* **Unidirectional Control (PC → Android)**:
-  * Web console on `http://localhost:2018` featuring live screen mirroring, remote touch/swipe injection, macro automation, remote camera monitor, two-way intercom audio, notification sync, SMS/call relay, and a Windows 11 style Phone File Explorer.
-* **First-Run Interactive Setup Wizard**:
-  * On first launch (`node server.js` or `run.bat`), your browser automatically opens a guided setup modal to set your **Display Name**, **6-digit Pairing PIN**, and **Network / Tunnel Mode**, then generates a scannable **QR code** and copyable Setup Config for your Android phone.
-* **Multi-Network Transport Options**:
-  1. **Cloudflare Quick Tunnel** (`*.trycloudflare.com`) — Zero-account public HTTPS/WSS tunnel (with 1-click binary download inside Setup Wizard).
-  2. **Tailscale / WireGuard / ZeroTier VPN** — Private static mesh IP (`100.x.y.z` / MagicDNS) auto-detected by `server.js`.
-  3. **Local Wi-Fi / LAN Only** — `<15ms` direct WebSocket + UDP beacon on port `2020`. No internet or external accounts required.
-  4. **Cloudflare Named Tunnel** — Permanent custom domain via Cloudflare Zero Trust tunnel token.
-  5. **Custom Public URL** — Use `ngrok`, `Bore`, `localtunnel`, `Tailscale Funnel`, `frp`, `SSH -R`, or router port-forwarding.
-  6. **USB Cable Only (ADB Reverse)** — `<1ms` loopback (`127.0.0.1:2018`) via `adb reverse tcp:2018 tcp:2018`.
-  7. **Optional Self-Hosted Matchmaker Relay** — Deploy `pc-controller/tools/cloudflare-worker-broker.js` and/or Firebase RTDB if you want automatic 6-digit PIN resolution across changing Quick Tunnel URLs.
+**Integ®ate-RP** (`com.integrate.app`) is a strictly **unidirectional** (`PC → Phone`) companion platform:
+- Your **PC runs the gateway & web console** on port `2018` (`pc-controller/server.js`), handling screen rendering, media recording, file transfers, macros, and fleet management.
+- Your **Android device runs a lightweight, zero-drain companion service** on port `2019` (`android-app/`) without any heavy PC-monitoring dashboard UI on the phone.
+
+On first launch, `server.js` automatically opens an interactive **First-Run Setup Wizard** in your browser to customize your operator name, generate a pairing PIN, select your network/tunnel transport, and generate a pairing QR & config payload.
+
+---
+
+## Core Capabilities
+
+| Workspace | Capabilities |
+| :--- | :--- |
+| **Screen & Touch** | Real-time screen mirroring, direct click/swipe injection, blackout privacy mode, MKV desktop recording |
+| **Macro Studio** | Record, save on-device, and replay multi-step touch/swipe/navigation macros (`Home`, `Back`, `Recents`, `Wake`) |
+| **File Explorer** | Windows 11-style phone storage browser with upload, download, range-streaming, preview, and remote APK install |
+| **Camera Monitor** | Front/back live lens preview, zoom, torch toggle, snapshot capture, and MKV camera recording |
+| **Audio & Intercom** | Two-way PC push-to-talk audio and live phone microphone listening with WAV capture |
+| **Notifications, SMS & Dialer** | Live Android notification mirror, SMS history/composer, contact search, call dispatch, GPS locate & siren |
+| **Device Fleet Security** | Persistent multi-device roster with right-click **Remove** and hardware-identity **Block / Unblock** |
+
+---
+
+## Architecture & Network Modes
+
+```mermaid
+flowchart LR
+    Browser["PC Web Console\n(localhost:2018)"] <-->|WebSocket /ws-browser| Server["PC Gateway\n(pc-controller/server.js)"]
+    Server <-->|ADB Reverse <1ms| Phone["Android Companion\n(com.integrate.app :2019)"]
+    Server <-->|Wi-Fi LAN + UDP :2020| Phone
+    Server <-->|Tailscale / WireGuard 100.x| Phone
+    Server <-->|Cloudflare Quick / Named Tunnel| Phone
+    Server <-.->|Optional Worker / Firebase PIN Relay| Phone
+```
+
+| Mode | Best For | Account Needed? | Latency / Notes |
+| :--- | :--- | :--- | :--- |
+| **USB Cable (ADB Reverse)** | Desk use with USB debugging | None | `<1 ms` loopback via `127.0.0.1:2018` |
+| **Local Wi-Fi / LAN** | Home/office on same subnet | None | `<15 ms` auto-discovered via UDP beacon (`2020`) |
+| **Cloudflare Quick Tunnel** | Instant remote access across CGNAT/4G/5G | None | Built-in 1-click `cloudflared` downloader (`*.trycloudflare.com`) |
+| **Tailscale / Mesh VPN** | Always-on private static IP anywhere | Tailscale (Free) | Auto-detects PC `100.x` interface or MagicDNS |
+| **Cloudflare Named Tunnel** | Permanent fixed custom domain | Cloudflare + Domain | Stable URL via `cloudflared tunnel run --token` |
+| **Custom URL / 3rd-Party** | `ngrok`, `Bore`, `localtunnel`, DDNS | Varies | Paste any `https://` or `wss://` endpoint |
+
+---
+
+## Repository Structure
+
+```text
+Connect-UniDirectional/
+├── pc-controller/                # Node.js Express + WebSocket PC Gateway (:2018)
+│   ├── server.js                 # Core gateway, ADB/UDP/Cloudflare engines, fleet security & setup APIs
+│   ├── public/                   # Web console (index.html, viewer, explorer, camera, setup-wizard.js, portal)
+│   ├── tools/                    # Self-hostable Cloudflare Worker relay (cloudflare-worker-broker.js)
+│   ├── config.example.json       # Sample controller config (actual config.json is auto-created & gitignored)
+│   ├── mkv-writer.js             # Direct server-side MKV screen/camera recording writer
+│   └── wav-writer.js             # Direct server-side PCM/WAV microphone recording writer
+├── android-app/                  # Native Android companion project (Kotlin + Ktor, package: com.integrate.app)
+│   ├── app/src/main/java/com/integrate/app/
+│   │   ├── MainActivity.kt       # Permissions hub & companion launcher
+│   │   ├── SettingsActivity.kt   # Pairing dialog (PIN, Direct URL, Tailscale IP, Setup JSON clipboard)
+│   │   ├── TailConnectService.kt # Persistent foreground daemon & media/telemetry handlers
+│   │   ├── TestcnnctManager.kt   # Dual-tier USB/LAN/VPN/WAN WebSocket transport
+│   │   └── RemoteAccessibilityService.kt # Remote gesture/touch/wake injection
+│   └── gradlew / gradlew.bat     # Gradle wrapper for building APK from source
+├── run.bat                       # Windows 1-click dependency install + launcher
+└── LICENSE                       # MIT License
+```
 
 ---
 
 ## Quick Start
 
 ### 1. Run the PC Controller
+Clone the repository (or download **`IntegRate-RP-PC-Controller-v2.1.0.zip`** from [GitHub Releases](https://github.com/anonymousagyat/IntegRate-RP/releases/latest)):
+
 ```powershell
 cd pc-controller
 npm install
 node server.js
 ```
-*(Or double-click `run.bat` on Windows).*
+*(Or double-click `run.bat` on Windows.)*
 
-When starting fresh (`pc-controller/config.json` absent or `setupCompleted: false`), your default browser automatically opens `http://localhost:2018` with the **Setup Wizard**:
+On first startup, your browser automatically opens `http://localhost:2018` with the **Setup Wizard**:
 1. Enter your **Display Name** and review or randomize your **6-digit Pairing PIN**.
-2. Choose your **Network Mode** (Cloudflare Quick Tunnel, Tailscale, LAN Only, Named Tunnel, Custom URL, or USB ADB).
-3. Scan the QR code or copy the JSON Setup Config on **Step 3**.
+2. Pick your **Network Mode** (`Cloudflare Quick Tunnel`, `Tailscale / VPN`, `Local LAN`, `Named Tunnel`, `Custom URL`, or `USB ADB`).
+3. Keep Step 3 open — it displays your live endpoint URL, Pairing QR code, and copyable Setup JSON.
 
-### 2. Build & Install the Android Companion (`com.integrate.app`)
-```powershell
-cd android-app
-.\gradlew.bat assembleDebug
-```
-Output APK: `android-app/app/build/outputs/apk/debug/app-debug.apk`
+### 2. Install the Android Companion App
+- **Option A — Prebuilt APK**: Download **`IntegRate-RP-Android-v2.1.0.apk`** from [GitHub Releases](https://github.com/anonymousagyat/IntegRate-RP/releases/latest) and install it on Android 8.0+ (API 26+).
+- **Option B — Build from Source**:
+  ```powershell
+  cd android-app
+  .\gradlew.bat assembleDebug
+  ```
+  Output APK: `android-app/app/build/outputs/apk/debug/app-debug.apk`
 
-Inside the Android app:
-1. Grant the required companion permissions on the Permissions screen.
+### 3. Pair Phone & PC
+1. Open **Integ®ate-RP** on Android and grant the requested companion permissions.
 2. Tap **PAIR PC & NETWORK SETTINGS** → **Pair / Change PIN**.
-3. Either enter your **6-digit PIN** (for LAN / USB / configured Worker+Firebase relay) or expand **Connect via URL, Tailscale, or Setup JSON** and paste your Tailscale/Tunnel URL or Setup JSON copied from the PC Setup Wizard.
+3. Either enter your **6-digit PIN** (USB ADB, same-subnet LAN, or BYO relay) or expand **Connect via URL, Tailscale, or Setup JSON** → tap **Paste Clipboard** with the Setup JSON copied from the PC wizard → tap **Connect**.
 
 ---
 
-## Self-Hosting Optional Matchmaker Relay (6-Digit PIN WAN Auto-Discovery)
-If you use **Cloudflare Quick Tunnel** (whose random `trycloudflare.com` hostname changes on restart) and want your phone to reconnect by **6-digit PIN alone** without re-pasting a URL:
-1. Deploy [`pc-controller/tools/cloudflare-worker-broker.js`](pc-controller/tools/cloudflare-worker-broker.js) to your own Cloudflare Workers account (`wrangler deploy`), optionally setting Worker env var `FIREBASE_URL`.
-2. (Optional) Create a Firebase Realtime Database in your own Firebase project.
-3. Paste your Worker hostname and/or Firebase RTDB hostname in the PC Setup Wizard → **Cloudflare Quick Tunnel** → **Optional Matchmaker** drawer, and include them when copying the Setup Config to Android.
+## Self-Hosting Optional WAN PIN Auto-Discovery
+Cloudflare Quick Tunnels assign a new `*.trycloudflare.com` hostname each time `server.js` restarts. To reconnect automatically across restarts using just your 6-digit PIN:
+1. Deploy [`pc-controller/tools/cloudflare-worker-broker.js`](pc-controller/tools/cloudflare-worker-broker.js) to your own free Cloudflare Workers account (`wrangler deploy`), optionally setting Worker secret/variable `FIREBASE_URL`.
+2. *(Optional)* Create a Firebase Realtime Database project.
+3. Paste your Worker / Firebase hostnames under **Setup Wizard → Cloudflare Quick Tunnel → Optional Matchmaker** (the PC automatically embeds them into your copyable Setup Config for Android).
 
 ---
 
-## Port Allocation Matrix
+## Port Reference
 
-| Service | Port | Description |
+| Port | Protocol | Purpose |
 | :--- | :--- | :--- |
-| **PC Web Controller** | `2018` | Express HTTP/UI & WebSocket Console (`ws://.../ws-phone`) |
-| **Phone Companion Daemon** | `2019` | Android Ktor Background Listener |
-| **LAN Fast-Path Beacon** | `2020` | UDP Discovery Beacon (`TESTCNNCT_HELLO:<PIN>`) |
+| `2018` | HTTP / WS | PC Web Console, REST APIs, and Phone Tunnel Endpoint (`/ws-phone`) |
+| `2019` | HTTP / WS | Android Companion Local Listener |
+| `2020` | UDP | LAN Fast-Path Discovery Beacon (`TESTCNNCT_HELLO:<PIN>`) |
