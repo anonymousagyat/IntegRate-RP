@@ -1,0 +1,17 @@
+name: Feature Request
+description: Suggest an enhancement or new transport/capability
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case
+      description: What workflow or capability would this improve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Design
+      description: Describe how you envision this working across PC/Android.

@@ -1,138 +1,243 @@
 <div align="center">
 
-<img src="pc-controller/public/logo.png" width="92" alt="Integ®ate-RP Logo" />
+<a href="#visual-showcase">
+  <img src="docs/assets/hero-banner.png" width="100%" alt="Integ®ate-RP — Unidirectional PC-to-Android Command Center" />
+</a>
 
-# Integ®ate-RP
+<br />
 
-**Unidirectional PC-to-Android Command Center** — control, mirror, explore, automate, and communicate with your Android devices from any browser over **USB, Wi-Fi LAN, Tailscale VPN, or Cloudflare Tunnels**.
+<h3>Unidirectional PC-to-Android Command Center</h3>
 
-[![Version](https://img.shields.io/badge/Version-v2.1.0-F59E0B?style=flat-square)](https://github.com/anonymousagyat/IntegRate-RP/releases)
-[![Releases](https://img.shields.io/github/v/release/anonymousagyat/IntegRate-RP?style=flat-square&color=C4B5FD)](https://github.com/anonymousagyat/IntegRate-RP/releases/latest)
-[![Node.js](https://img.shields.io/badge/Server-Node.js%20%2B%20Express-F59E0B?style=flat-square)](#quick-start)
-[![Android](https://img.shields.io/badge/Android-SDK%2026%2B%20(Kotlin)-C4B5FD?style=flat-square)](#2-install-the-android-companion-app)
-[![License](https://img.shields.io/badge/License-MIT-94A3B8?style=flat-square)](LICENSE)
+<p>
+  Control, mirror, explore, automate, and communicate with your Android fleet directly from any browser over
+  <strong>USB ADB</strong>, <strong>Wi-Fi LAN</strong>, <strong>Tailscale / WireGuard</strong>, or <strong>Cloudflare Tunnels</strong>.
+</p>
+
+<!-- Status & Download Badges (Obsidian Slate + Bronze + Warm Amber + Lavender palette) -->
+<p>
+  <a href="https://github.com/anonymousagyat/IntegRate-RP/actions/workflows/ci.yml">
+    <img src="https://img.shields.io/github/actions/workflow/status/anonymousagyat/IntegRate-RP/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI&labelColor=090A0E&color=10B981" alt="CI Status" />
+  </a>
+  <a href="https://github.com/anonymousagyat/IntegRate-RP/releases/latest">
+    <img src="https://img.shields.io/github/v/release/anonymousagyat/IntegRate-RP?style=for-the-badge&logo=github&logoColor=F59E0B&label=Release&labelColor=090A0E&color=C88A58" alt="Latest Release" />
+  </a>
+  <a href="https://github.com/anonymousagyat/IntegRate-RP/releases/download/v2.1.0/IntegRate-RP-Android-v2.1.0.apk">
+    <img src="https://img.shields.io/badge/Android_APK-v2.1.0-F59E0B?style=for-the-badge&logo=android&logoColor=F59E0B&labelColor=090A0E" alt="Download Android APK" />
+  </a>
+  <a href="https://github.com/anonymousagyat/IntegRate-RP/releases/download/v2.1.0/IntegRate-RP-PC-Controller-v2.1.0.zip">
+    <img src="https://img.shields.io/badge/PC_Gateway-v2.1.0_ZIP-C4B5FD?style=for-the-badge&logo=nodedotjs&logoColor=C4B5FD&labelColor=090A0E" alt="Download PC Controller" />
+  </a>
+  <br />
+  <img src="https://img.shields.io/badge/Node.js-20%2B%20%C2%B7%20Express-334155?style=for-the-badge&logo=nodedotjs&logoColor=white&labelColor=090A0E" alt="Node.js 20+" />
+  <img src="https://img.shields.io/badge/Android-SDK%2026%2B%20%C2%B7%20Kotlin-334155?style=for-the-badge&logo=kotlin&logoColor=C4B5FD&labelColor=090A0E" alt="Android SDK 26+ Kotlin" />
+  <a href="LICENSE">
+    <img src="https://img.shields.io/badge/License-MIT-94A3B8?style=for-the-badge&labelColor=090A0E" alt="MIT License" />
+  </a>
+</p>
+
+<!-- Quick Section Navigation -->
+<p>
+  <a href="#visual-showcase"><strong>Visual Showcase</strong></a> &nbsp;·&nbsp;
+  <a href="#downloads"><strong>Downloads</strong></a> &nbsp;·&nbsp;
+  <a href="#quick-start"><strong>Quick Start</strong></a> &nbsp;·&nbsp;
+  <a href="#architecture--network-engines"><strong>6 Network Engines</strong></a> &nbsp;·&nbsp;
+  <a href="#core-capabilities"><strong>Capabilities</strong></a> &nbsp;·&nbsp;
+  <a href="#technical-reference"><strong>Self-Hosting & Docs</strong></a>
+</p>
 
 </div>
 
 ---
 
-## Overview
+> [!IMPORTANT]
+> **Strictly Unidirectional Architecture (`PC → Android`)**
+> Your **PC** runs the full gateway and web console on port `2018` (`pc-controller/server.js`) — owning live frame rendering, server-side `.mkv`/`.wav` recording, file exploration, and fleet access control. Your **Android device** runs a lean background companion service on port `2019` (`com.integrate.app`) with zero bloated PC-monitoring UI on the phone.
 
-**Integ®ate-RP** (`com.integrate.app`) is a strictly **unidirectional** (`PC → Phone`) companion platform:
-- Your **PC runs the gateway & web console** on port `2018` (`pc-controller/server.js`), handling screen rendering, media recording, file transfers, macros, and fleet management.
-- Your **Android device runs a lightweight, zero-drain companion service** on port `2019` (`android-app/`) without any heavy PC-monitoring dashboard UI on the phone.
+---
 
-On first launch, `server.js` automatically opens an interactive **First-Run Setup Wizard** in your browser to customize your operator name, generate a pairing PIN, select your network/tunnel transport, and generate a pairing QR & config payload.
+## Visual Showcase
+
+On first launch, `server.js` automatically opens an interactive **3-Step Setup Wizard** in your browser — no hardcoded credentials, manual config editing, or baked-in endpoints required.
+
+<div align="center">
+  <img src="docs/assets/console-overview.png" width="94%" alt="Integ®ate-RP Obsidian Web Console Overview" />
+  <p><sub><strong>Obsidian Web Console</strong> — Personalized operator greeting, live battery/network telemetry slots, quick-launch workspaces, and hardware-identity Fleet Roster.</sub></p>
+</div>
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/assets/setup-networks.png" width="100%" alt="Setup Wizard Step 2 — 6 Network & Tunnel Engines" />
+      <p><sub><strong>Step 2 · Choose Transport Engine</strong><br/>Pick USB ADB, Local LAN, Tailscale VPN, Cloudflare Quick Tunnel (1-click <code>cloudflared</code>), Named Tunnel, or Custom URL.</sub></p>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/assets/setup-qr.png" width="100%" alt="Setup Wizard Step 3 — Scannable Pairing QR & JSON" />
+      <p><sub><strong>Step 3 · Instant Phone Pairing</strong><br/>Generates your scannable SVG QR payload, 6-digit Pairing PIN, and 1-click copyable Android Setup JSON.</sub></p>
+    </td>
+  </tr>
+</table>
 
 ---
 
 ## Core Capabilities
 
-| Workspace | Capabilities |
+| Workspace | What You Can Do |
 | :--- | :--- |
-| **Screen & Touch** | Real-time screen mirroring, direct click/swipe injection, blackout privacy mode, MKV desktop recording |
-| **Macro Studio** | Record, save on-device, and replay multi-step touch/swipe/navigation macros (`Home`, `Back`, `Recents`, `Wake`) |
-| **File Explorer** | Windows 11-style phone storage browser with upload, download, range-streaming, preview, and remote APK install |
-| **Camera Monitor** | Front/back live lens preview, zoom, torch toggle, snapshot capture, and MKV camera recording |
-| **Audio & Intercom** | Two-way PC push-to-talk audio and live phone microphone listening with WAV capture |
-| **Notifications, SMS & Dialer** | Live Android notification mirror, SMS history/composer, contact search, call dispatch, GPS locate & siren |
-| **Device Fleet Security** | Persistent multi-device roster with right-click **Remove** and hardware-identity **Block / Unblock** |
+| **Screen Mirror & Touch** | Real-time phone display stream with direct mouse click/swipe injection, device wakeup, blackout privacy shield, and server-side MKV capture (`mkv-writer.js`) |
+| **Macro Studio** | Record touch/swipe/navigation sequences, persist macros on-device (`MacroStoreManager.kt`), and trigger instant replay (`Home`, `Back`, `Recents`, `Wake`) |
+| **Windows 11 File Explorer** | Browse Android storage with breadcrumb navigation, drag-and-drop uploads, HTTP range media streaming, previews, and remote APK installation |
+| **Camera Monitor** | Live front/back lens preview, optical/digital zoom controls, torch toggle, snapshot capture, and server-side MKV video recording |
+| **Two-Way Audio & Intercom** | Push-to-talk from PC browser to phone speaker plus live phone microphone monitoring with local PCM/WAV recording (`wav-writer.js`) |
+| **Comms, Notifications & Safety** | Live Android notification feed, SMS inbox/composer, contact lookup, dialer dispatch, GPS location request, and remote siren alert |
+| **Device Fleet Security** | Multi-device roster (`Device Fleet`) with per-device right-click **Remove** and persistent hardware-identity **Block / Unblock** enforcement |
 
 ---
 
-## Architecture & Network Modes
+## Downloads
 
-```mermaid
-flowchart LR
-    Browser["PC Web Console\n(localhost:2018)"] <-->|WebSocket /ws-browser| Server["PC Gateway\n(pc-controller/server.js)"]
-    Server <-->|ADB Reverse <1ms| Phone["Android Companion\n(com.integrate.app :2019)"]
-    Server <-->|Wi-Fi LAN + UDP :2020| Phone
-    Server <-->|Tailscale / WireGuard 100.x| Phone
-    Server <-->|Cloudflare Quick / Named Tunnel| Phone
-    Server <-.->|Optional Worker / Firebase PIN Relay| Phone
-```
+Prebuilt artifacts are published on [GitHub Releases](https://github.com/anonymousagyat/IntegRate-RP/releases/latest) — ready to run without setting up Android Studio.
 
-| Mode | Best For | Account Needed? | Latency / Notes |
-| :--- | :--- | :--- | :--- |
-| **USB Cable (ADB Reverse)** | Desk use with USB debugging | None | `<1 ms` loopback via `127.0.0.1:2018` |
-| **Local Wi-Fi / LAN** | Home/office on same subnet | None | `<15 ms` auto-discovered via UDP beacon (`2020`) |
-| **Cloudflare Quick Tunnel** | Instant remote access across CGNAT/4G/5G | None | Built-in 1-click `cloudflared` downloader (`*.trycloudflare.com`) |
-| **Tailscale / Mesh VPN** | Always-on private static IP anywhere | Tailscale (Free) | Auto-detects PC `100.x` interface or MagicDNS |
-| **Cloudflare Named Tunnel** | Permanent fixed custom domain | Cloudflare + Domain | Stable URL via `cloudflared tunnel run --token` |
-| **Custom URL / 3rd-Party** | `ngrok`, `Bore`, `localtunnel`, DDNS | Varies | Paste any `https://` or `wss://` endpoint |
-
----
-
-## Repository Structure
-
-```text
-Connect-UniDirectional/
-├── pc-controller/                # Node.js Express + WebSocket PC Gateway (:2018)
-│   ├── server.js                 # Core gateway, ADB/UDP/Cloudflare engines, fleet security & setup APIs
-│   ├── public/                   # Web console (index.html, viewer, explorer, camera, setup-wizard.js, portal)
-│   ├── tools/                    # Self-hostable Cloudflare Worker relay (cloudflare-worker-broker.js)
-│   ├── config.example.json       # Sample controller config (actual config.json is auto-created & gitignored)
-│   ├── mkv-writer.js             # Direct server-side MKV screen/camera recording writer
-│   └── wav-writer.js             # Direct server-side PCM/WAV microphone recording writer
-├── android-app/                  # Native Android companion project (Kotlin + Ktor, package: com.integrate.app)
-│   ├── app/src/main/java/com/integrate/app/
-│   │   ├── MainActivity.kt       # Permissions hub & companion launcher
-│   │   ├── SettingsActivity.kt   # Pairing dialog (PIN, Direct URL, Tailscale IP, Setup JSON clipboard)
-│   │   ├── TailConnectService.kt # Persistent foreground daemon & media/telemetry handlers
-│   │   ├── TestcnnctManager.kt   # Dual-tier USB/LAN/VPN/WAN WebSocket transport
-│   │   └── RemoteAccessibilityService.kt # Remote gesture/touch/wake injection
-│   └── gradlew / gradlew.bat     # Gradle wrapper for building APK from source
-├── run.bat                       # Windows 1-click dependency install + launcher
-└── LICENSE                       # MIT License
-```
+| Component | Artifact | Target Requirements |
+| :--- | :--- | :--- |
+| **Android Companion App** | [`IntegRate-RP-Android-v2.1.0.apk`](https://github.com/anonymousagyat/IntegRate-RP/releases/download/v2.1.0/IntegRate-RP-Android-v2.1.0.apk) | Android 8.0+ (`minSdk 26`, Kotlin, `com.integrate.app`) |
+| **PC Controller Gateway** | [`IntegRate-RP-PC-Controller-v2.1.0.zip`](https://github.com/anonymousagyat/IntegRate-RP/releases/download/v2.1.0/IntegRate-RP-PC-Controller-v2.1.0.zip) | Node.js 20 LTS+ (Windows `run.bat`, macOS, Linux) |
 
 ---
 
 ## Quick Start
 
-### 1. Run the PC Controller
-Clone the repository (or download **`IntegRate-RP-PC-Controller-v2.1.0.zip`** from [GitHub Releases](https://github.com/anonymousagyat/IntegRate-RP/releases/latest)):
+### 1. Launch the PC Gateway
+Clone this repository or extract `IntegRate-RP-PC-Controller-v2.1.0.zip`:
 
 ```powershell
 cd pc-controller
 npm install
 node server.js
 ```
-*(Or double-click `run.bat` on Windows.)*
 
-On first startup, your browser automatically opens `http://localhost:2018` with the **Setup Wizard**:
-1. Enter your **Display Name** and review or randomize your **6-digit Pairing PIN**.
-2. Pick your **Network Mode** (`Cloudflare Quick Tunnel`, `Tailscale / VPN`, `Local LAN`, `Named Tunnel`, `Custom URL`, or `USB ADB`).
-3. Keep Step 3 open — it displays your live endpoint URL, Pairing QR code, and copyable Setup JSON.
+> [!TIP]
+> On Windows, you can simply double-click [`run.bat`](run.bat) in the project root — it verifies Node.js, installs `pc-controller` dependencies automatically if needed, opens `http://localhost:2018`, and starts the gateway.
 
-### 2. Install the Android Companion App
-- **Option A — Prebuilt APK**: Download **`IntegRate-RP-Android-v2.1.0.apk`** from [GitHub Releases](https://github.com/anonymousagyat/IntegRate-RP/releases/latest) and install it on Android 8.0+ (API 26+).
-- **Option B — Build from Source**:
-  ```powershell
-  cd android-app
-  .\gradlew.bat assembleDebug
-  ```
-  Output APK: `android-app/app/build/outputs/apk/debug/app-debug.apk`
+Complete the browser **Setup Wizard**:
+1. Enter your **Operator / Console Display Name** and review or randomize your **6-digit Pairing PIN**.
+2. Choose one of the **6 Network Modes** (for Cloudflare Quick Tunnel, click **Download `cloudflared`** directly in the wizard UI if not already present).
+3. Keep **Step 3** open to read your live endpoint URL, scan the QR code, or click **Copy Setup JSON**.
 
-### 3. Pair Phone & PC
-1. Open **Integ®ate-RP** on Android and grant the requested companion permissions.
-2. Tap **PAIR PC & NETWORK SETTINGS** → **Pair / Change PIN**.
-3. Either enter your **6-digit PIN** (USB ADB, same-subnet LAN, or BYO relay) or expand **Connect via URL, Tailscale, or Setup JSON** → tap **Paste Clipboard** with the Setup JSON copied from the PC wizard → tap **Connect**.
+### 2. Install & Pair the Android App
+1. Install **`IntegRate-RP-Android-v2.1.0.apk`** (or build from `android-app/` with `./gradlew assembleDebug`).
+2. Open **Integ®ate-RP** and grant the companion permissions (Accessibility for touch/macros, Screen Capture, Notification Access, Storage/Camera/Mic as needed).
+3. Tap **PAIR PC & NETWORK SETTINGS** → **Pair / Change PIN**:
+   - **Quick Pair (LAN / ADB / BYO Relay)**: Enter your 6-digit PIN and tap **Connect**.
+   - **Direct Tunnel / Tailscale / Clipboard JSON**: Expand **Connect via URL, Tailscale, or Setup JSON**, paste the Setup JSON from the PC wizard via **Paste Clipboard**, and tap **Connect**.
 
 ---
 
-## Self-Hosting Optional WAN PIN Auto-Discovery
-Cloudflare Quick Tunnels assign a new `*.trycloudflare.com` hostname each time `server.js` restarts. To reconnect automatically across restarts using just your 6-digit PIN:
-1. Deploy [`pc-controller/tools/cloudflare-worker-broker.js`](pc-controller/tools/cloudflare-worker-broker.js) to your own free Cloudflare Workers account (`wrangler deploy`), optionally setting Worker secret/variable `FIREBASE_URL`.
-2. *(Optional)* Create a Firebase Realtime Database project.
-3. Paste your Worker / Firebase hostnames under **Setup Wizard → Cloudflare Quick Tunnel → Optional Matchmaker** (the PC automatically embeds them into your copyable Setup Config for Android).
+## Architecture & Network Engines
+
+```mermaid
+flowchart LR
+    Browser["PC Web Console\n(http://localhost:2018)"] <-->|WebSocket /ws-browser| Server["PC Gateway\n(pc-controller/server.js)"]
+    Server <-->|ADB Reverse <1ms| Phone["Android Companion\n(com.integrate.app :2019)"]
+    Server <-->|Wi-Fi LAN + UDP :2020| Phone
+    Server <-->|Tailscale / WireGuard 100.x| Phone
+    Server <-->|Cloudflare Quick / Named Tunnel| Phone
+    Server <-.->|Optional BYO Worker / Firebase PIN Relay| Phone
+```
+
+| Transport Mode | Best For | Account Needed? | Latency & How It Connects |
+| :--- | :--- | :--- | :--- |
+| **USB Cable (ADB Reverse)** | Desk sessions with USB debugging | None | **`<1 ms`** · Tunes loopback over `adb reverse tcp:2018 tcp:2018` |
+| **Local Wi-Fi / LAN** | Home or studio on the same subnet | None | **`<15 ms`** · Auto-discovered via UDP broadcast beacon on port `2020` |
+| **Cloudflare Quick Tunnel** | Zero-config remote access over 4G/5G | None | Instant `*.trycloudflare.com` HTTPS/WSS tunnel managed by `server.js` |
+| **Tailscale / Mesh VPN** | Always-on private static IP anywhere | Tailscale (Free) | Auto-detects PC `100.x` interface or MagicDNS hostname |
+| **Cloudflare Named Tunnel** | Permanent custom domain endpoint | Cloudflare + Domain | Persistent route powered by `cloudflared tunnel run --token` |
+| **Custom URL / 3rd-Party** | `ngrok`, `bore`, `localtunnel`, DDNS | Varies | Routes phone connections through any user-supplied `https://` or `wss://` URL |
 
 ---
 
-## Port Reference
+## Technical Reference
+
+<details>
+<summary><strong>🔧 Self-Hosting Optional WAN PIN Auto-Discovery (Cloudflare Worker + Firebase)</strong></summary>
+
+Cloudflare Quick Tunnels assign a fresh `*.trycloudflare.com` hostname whenever `server.js` restarts. If you want your Android phone to resolve the latest tunnel automatically using **only your 6-digit PIN** (without re-pasting Setup JSON):
+
+1. Deploy [`pc-controller/tools/cloudflare-worker-broker.js`](pc-controller/tools/cloudflare-worker-broker.js) to your own free Cloudflare Workers account (`wrangler deploy`).
+2. *(Optional)* Attach your own Firebase Realtime Database URL to the Worker (`FIREBASE_URL` environment variable/secret).
+3. Enter your Worker hostname and/or Firebase host in **Setup Wizard → Cloudflare Quick Tunnel → Optional Matchmaker** (or **Settings**). The PC embeds those matchmaker hosts into generated Setup JSON payloads for your devices.
+
+</details>
+
+<details>
+<summary><strong>📂 Repository Structure & Key Modules</strong></summary>
+
+```text
+IntegRate-RP/
+├── .github/
+│   ├── workflows/ci.yml                  # Node syntax verification & Android Gradle APK CI build
+│   ├── ISSUE_TEMPLATE/                   # Structured bug report & feature request forms
+│   └── PULL_REQUEST_TEMPLATE.md          # Contributor checklist
+├── docs/assets/                          # Showcase banner & sanitized First-Run / Console screenshots
+├── pc-controller/                        # Node.js Express + WebSocket PC Gateway (:2018)
+│   ├── server.js                         # Core gateway, ADB/UDP/Cloudflare engines, fleet security & setup APIs
+│   ├── mkv-writer.js                     # Direct server-side Matroska (.mkv) screen/camera writer
+│   ├── wav-writer.js                     # Direct server-side PCM/WAV microphone recorder
+│   ├── config.example.json               # Blank template config (live config.json is auto-created & gitignored)
+│   ├── public/                           # Web console (index, viewer, explorer, camera, portal, setup-wizard.js)
+│   └── tools/cloudflare-worker-broker.js # Self-hostable Cloudflare Worker PIN discovery broker
+├── android-app/                          # Native Android Companion (Kotlin, minSdk 26, targetSdk 34)
+│   ├── app/src/main/java/com/integrate/app/
+│   │   ├── MainActivity.kt               # Permission matrix & companion dashboard
+│   │   ├── SettingsActivity.kt           # Pairing dialog (6-digit PIN, Tailscale IP, Direct URL, Setup JSON)
+│   │   ├── TailConnectService.kt         # Persistent foreground host service & command dispatch
+│   │   ├── TestcnnctManager.kt           # Resilient multi-transport WebSocket client
+│   │   ├── RemoteAccessibilityService.kt # Gesture, tap, swipe, wakeup, and macro replay
+│   │   ├── CameraStreamManager.kt        # Camera2 lens streaming & flash control
+│   │   ├── AudioIntercomManager.kt       # Bidirectional PCM audio & mic capture
+│   │   └── FileServerManager.kt          # Storage indexing, upload/download & APK handoff
+│   └── gradlew / gradlew.bat             # Gradle wrapper
+├── CONTRIBUTING.md                       # Contribution & zero-PII standards
+├── SECURITY.md                           # Hardening practices & responsible disclosure
+├── run.bat                               # Windows 1-click installer & launcher
+└── LICENSE                               # MIT License
+```
+
+</details>
+
+<details>
+<summary><strong>🔌 Port Allocation & Security Boundaries</strong></summary>
 
 | Port | Protocol | Purpose |
 | :--- | :--- | :--- |
-| `2018` | HTTP / WS | PC Web Console, REST APIs, and Phone Tunnel Endpoint (`/ws-phone`) |
-| `2019` | HTTP / WS | Android Companion Local Listener |
-| `2020` | UDP | LAN Fast-Path Discovery Beacon (`TESTCNNCT_HELLO:<PIN>`) |
+| **`2018`** | HTTP / WS | PC Web Console, REST APIs, and Phone Tunnel Endpoint (`/ws-phone`) |
+| **`2019`** | HTTP / WS | Android Companion Local Listener |
+| **`2020`** | UDP | LAN Fast-Path Discovery Beacon (`TESTCNNCT_HELLO:<PIN>`) |
+
+- Sensitive setup routes (`/api/setup/configure`, `/api/setup/qr.svg`, `/api/setup/download-cloudflared`) are restricted to localhost loopback or authenticated device tokens — see [`SECURITY.md`](SECURITY.md) for deployment hardening.
+
+</details>
+
+<details>
+<summary><strong>🛠️ Building the Android Companion from Source</strong></summary>
+
+Requires **JDK 17** and Android SDK Platform `34`:
+
+```powershell
+cd android-app
+.\gradlew.bat assembleDebug    # Linux / macOS: ./gradlew assembleDebug
+```
+
+Output artifact: `android-app/app/build/outputs/apk/debug/app-debug.apk`
+
+</details>
+
+---
+
+<div align="center">
+  <p>
+    Built under the <a href="LICENSE"><strong>MIT License</strong></a> ·
+    Read <a href="CONTRIBUTING.md"><strong>Contributing Guide</strong></a> ·
+    Review <a href="SECURITY.md"><strong>Security Policy</strong></a> ·
+    <a href="https://github.com/anonymousagyat/IntegRate-RP/issues/new/choose"><strong>Report Issue / Request Feature</strong></a>
+  </p>
+</div>

@@ -1,0 +1,47 @@
+name: CI Verification
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  pc-controller:
+    name: PC Gateway Syntax & Package Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: pc-controller/package-lock.json
+      - name: Install pc-controller dependencies
+        working-directory: pc-controller
+        run: npm ci
+      - name: Verify Node.js & Frontend Syntax
+        run: |
+          node --check pc-controller/server.js
+          node --check pc-controller/public/setup-wizard.js
+          node --check pc-controller/public/app.js
+          node --check pc-controller/public/viewer.js
+          node --check pc-controller/public/explorer.js
+          node --check pc-controller/public/camera.js
+          node --input-type=module --check < pc-controller/tools/cloudflare-worker-broker.js
+
+  android-build:
+    name: Android Companion Debug Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build Debug APK
+        working-directory: android-app
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon

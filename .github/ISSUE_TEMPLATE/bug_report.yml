@@ -1,0 +1,38 @@
+name: Bug Report
+description: Report a bug in the PC Gateway, Web Console, or Android Companion app
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - PC Controller (server.js / Setup Wizard)
+        - Web Console UI
+        - Android Companion App (com.integrate.app)
+        - Cloudflare Tunnel / Tailscale / LAN Networking
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Concise summary of the bug and expected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Run `node server.js`
+        2. Select network mode...
+        3. Observe error...
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      placeholder: "Windows 11 / Node 20 / Android 14"
