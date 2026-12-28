@@ -102,15 +102,15 @@ Prebuilt artifacts are published on [GitHub Releases](https://github.com/anonymo
 
 | Component | Artifact | Target Requirements |
 | :--- | :--- | :--- |
-| **Android Companion App** | [`IntegRate-RP-Android-v2.1.0.apk`](https://github.com/anonymousagyat/IntegRate-RP/releases/download/v2.1.0/IntegRate-RP-Android-v2.1.0.apk) | Android 8.0+ (`minSdk 26`, Kotlin, `com.integrate.app`) |
-| **PC Controller Gateway** | [`IntegRate-RP-PC-Controller-v2.1.0.zip`](https://github.com/anonymousagyat/IntegRate-RP/releases/download/v2.1.0/IntegRate-RP-PC-Controller-v2.1.0.zip) | Node.js 20 LTS+ (Windows `run.bat`, macOS, Linux) |
+| **Android Companion App** | [`IntegRate-RP-Android-v2.2.0.apk`](https://github.com/anonymousagyat/IntegRate-RP/releases/download/v2.2.0/IntegRate-RP-Android-v2.2.0.apk) | Android 8.0+ (`minSdk 26`, Kotlin, `com.integrate.app`) |
+| **PC Controller Gateway** | [`IntegRate-RP-PC-Controller-v2.2.0.zip`](https://github.com/anonymousagyat/IntegRate-RP/releases/download/v2.2.0/IntegRate-RP-PC-Controller-v2.2.0.zip) | Node.js 20 LTS+ (Windows `run.bat`, macOS, Linux) |
 
 ---
 
 ## Quick Start
 
 ### 1. Launch the PC Gateway
-Clone this repository or extract `IntegRate-RP-PC-Controller-v2.1.0.zip`:
+Clone this repository or extract `IntegRate-RP-PC-Controller-v2.2.0.zip`:
 
 ```powershell
 cd pc-controller
@@ -127,7 +127,7 @@ Complete the browser **Setup Wizard**:
 3. Keep **Step 3** open to read your live endpoint URL, scan the QR code, or click **Copy Setup JSON**.
 
 ### 2. Install & Pair the Android App
-1. Install **`IntegRate-RP-Android-v2.1.0.apk`** (or build from `android-app/` with `./gradlew assembleDebug`).
+1. Install **`IntegRate-RP-Android-v2.2.0.apk`** (or build from `android-app/` with `./gradlew assembleDebug`).
 2. Open **Integ®ate-RP** and grant the companion permissions (Accessibility for touch/macros, Screen Capture, Notification Access, Storage/Camera/Mic as needed).
 3. Tap **PAIR PC & NETWORK SETTINGS** → **Pair / Change PIN**:
    - **Quick Pair (LAN / ADB / BYO Relay)**: Enter your 6-digit PIN and tap **Connect**.
