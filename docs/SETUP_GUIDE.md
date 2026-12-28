@@ -11,17 +11,10 @@ Follow these steps in order — **no Android Studio, no Java, and no coding requ
 
 ---
 
-## Part 1: Clone or Download the Repository
+## Part 1: Download the Repository
 
-### Option A — Using Git
-```bash
-git clone https://github.com/anonymousagyat/IntegRate-RP.git
-cd IntegRate-RP
-```
-
-### Option B — Download ZIP
 1. Open `https://github.com/anonymousagyat/IntegRate-RP`.
-2. Click **`<> Code`** → **`Download ZIP`** and extract it to a folder on your PC.
+2. Click **`<> Code`** → **`Download ZIP`** and extract it to a folder on your Windows PC.
 
 ---
 
@@ -76,14 +69,7 @@ Free Cloudflare Tunnel URLs change whenever your PC restarts. Firebase acts as a
 4. *(Optional)* Under **Settings → Variables**, set `FIREBASE_URL` (full `https://...` Firebase URL) and `DEFAULT_PIN` (your 6-digit PIN).
 
 ### Step 3C — Start the PC Controller & Run the Setup Wizard
-1. **Windows:** Double-click `run.bat` in the repo root (installs dependencies on first run, opens `http://localhost:2018`, starts `server.js`).
-   **Mac / Linux:**
-   ```bash
-   cd pc-controller
-   npm install
-   node server.js
-   ```
-   Then open `http://localhost:2018`.
+1. Double-click **`run.bat`** in the extracted folder *(Windows — installs dependencies automatically on first run, opens `http://localhost:2018`, and starts the server)*.
 2. Complete the 3-step Setup Wizard:
    - **`1. Profile`**: Enter your display name and review/randomize your **6-digit Pairing PIN**. **Save this exact PIN** — you will enter the same 6 digits when building the APK.
    - **`2. Network`**: Pick one of the 3 modes:

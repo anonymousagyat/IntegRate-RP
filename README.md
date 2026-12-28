@@ -104,23 +104,14 @@ Prebuilt artifacts are published on [GitHub Releases](https://github.com/anonymo
 | Component | Artifact | Target Requirements |
 | :--- | :--- | :--- |
 | **Android Companion App** | [`IntegRate-RP-Android-v2.2.0.apk`](https://github.com/anonymousagyat/IntegRate-RP/releases/download/v2.2.0/IntegRate-RP-Android-v2.2.0.apk) | Android 8.0+ (`minSdk 26`, Kotlin, `com.integrate.app`) |
-| **PC Controller Gateway** | [`IntegRate-RP-PC-Controller-v2.2.0.zip`](https://github.com/anonymousagyat/IntegRate-RP/releases/download/v2.2.0/IntegRate-RP-PC-Controller-v2.2.0.zip) | Node.js 20 LTS+ (Windows `run.bat`, macOS, Linux) |
+| **PC Controller Gateway** | [`IntegRate-RP-PC-Controller-v2.2.0.zip`](https://github.com/anonymousagyat/IntegRate-RP/releases/download/v2.2.0/IntegRate-RP-PC-Controller-v2.2.0.zip) | Windows + Node.js 20 LTS+ (`run.bat`) |
 
 ---
 
 ## Quick Start
 
-### 1. Launch the PC Gateway
-Clone this repository or extract `IntegRate-RP-PC-Controller-v2.2.0.zip`:
-
-```powershell
-cd pc-controller
-npm install
-node server.js
-```
-
-> [!TIP]
-> On Windows, you can simply double-click [`run.bat`](run.bat) in the project root — it verifies Node.js, installs `pc-controller` dependencies automatically if needed, opens `http://localhost:2018`, and starts the gateway.
+### 1. Launch the PC Gateway (Windows)
+Extract the repository or `IntegRate-RP-PC-Controller-v2.2.0.zip`, then double-click **[`run.bat`](run.bat)** — it installs dependencies automatically on first run, opens `http://localhost:2018`, and starts the gateway.
 
 Complete the browser **Setup Wizard**:
 1. Enter your **Display Name** and review or randomize your **6-Digit Pairing PIN**.
