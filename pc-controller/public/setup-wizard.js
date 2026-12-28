@@ -157,6 +157,7 @@
             const ownerEl = document.getElementById('setupOwnerName');
             const titleEl = document.getElementById('setupControllerTitle');
             const pinEl = document.getElementById('setupPairingPin');
+            const pwEl = document.getElementById('setupDashboardPassword');
             const customUrlEl = document.getElementById('setupCustomUrl');
             const lanIpEl = document.getElementById('setupLanIp');
             const sigHostEl = document.getElementById('setupSignalHost');
@@ -165,6 +166,10 @@
             if (ownerEl) ownerEl.value = state.ownerName || '';
             if (titleEl) titleEl.value = state.controllerTitle || 'Integ®ate-RP';
             if (pinEl) pinEl.value = (state.pairingPin && state.pairingPin !== '******') ? state.pairingPin : '';
+            if (pwEl) {
+                pwEl.value = '';
+                pwEl.placeholder = state.hasDashboardPassword ? 'Password set (leave blank to keep)' : 'Optional — lock dashboard access';
+            }
             if (customUrlEl) customUrlEl.value = state.customPublicUrl || state.tailscaleHost || '';
             if (lanIpEl) {
                 lanIpEl.value = state.lanIpOverride || state.detectedNetwork?.lan?.[0]?.ip || '';
@@ -369,6 +374,10 @@
             signalHost: signalHostVal,
             firebaseDbHost: fbHostVal
         };
+        const dashPwVal = (document.getElementById('setupDashboardPassword')?.value || '').trim();
+        if (dashPwVal) {
+            payload.dashboardPassword = dashPwVal;
+        }
 
         isSavingSetup = true;
         const saveBtn = document.getElementById('btnSetupSaveApply');
@@ -718,6 +727,11 @@
                                         <button type="button" class="setup-secondary-btn" onclick="window.SetupWizard.generateRandomPin()" title="Generate random PIN">Random</button>
                                     </div>
                                 </div>
+                            </div>
+                            <div>
+                                <label class="setup-field-label" for="setupDashboardPassword">Dashboard Password</label>
+                                <input type="password" id="setupDashboardPassword" class="setup-input" placeholder="Optional — lock dashboard access" maxlength="128" autocomplete="new-password">
+                                <div style="font-size:11px; color:#64748B; margin-top:4px;">Protects your web dashboard on public links. Leave blank for no lock.</div>
                             </div>
                             <div style="display:flex; justify-content:flex-end; margin-top:6px;">
                                 <button type="button" class="setup-amber-btn" onclick="window.SetupWizard.nextFromProfile()">Next: Configure Network →</button>

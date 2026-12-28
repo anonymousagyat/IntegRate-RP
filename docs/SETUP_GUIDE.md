@@ -71,7 +71,7 @@ Free Cloudflare Tunnel URLs change whenever your PC restarts. Firebase acts as a
 ### Step 3C — Start the PC Controller & Run the Setup Wizard
 1. Double-click **`run.bat`** in the extracted folder *(Windows — installs dependencies automatically on first run, opens `http://localhost:2018`, and starts the server)*.
 2. Complete the 3-step Setup Wizard:
-   - **`1. Profile`**: Enter your display name and review/randomize your **6-digit Pairing PIN**. **Save this exact PIN** — you will enter the same 6 digits when building the APK.
+   - **`1. Profile`**: Enter your display name, review/randomize your **6-digit Pairing PIN** (**save this exact PIN** — you will enter the same 6 digits when building the APK), and optionally set a **Dashboard Password** to lock your web dashboard on public links.
    - **`2. Network`**: Pick one of the 3 modes:
      - **`Cloudflare Tunnel`** *(Free • Works anywhere on 4G/5G)* — Click **`Download`** once if `cloudflared` is not installed yet (~55 MB).
      - **`Same Wi-Fi`** *(Local • Home router only)* — Pick your PC's real Wi-Fi IP (`192.168.1.x`). VirtualBox `192.168.56.*` adapters are automatically skipped, and UDP port `2020` broadcasts automatically while waiting for your phone.
@@ -79,7 +79,6 @@ Free Cloudflare Tunnel URLs change whenever your PC restarts. Firebase acts as a
      - Under **`Recommended: Auto-reconnect relay`** *(shown for Cloudflare Tunnel and Custom)*, paste your **Firebase Host** (hostname only, no `https://`) and optional **Worker Host**.
      - Click **`Save & Pair →`**.
    - **`3. Pair Phone`**: Confirm your Endpoint URL and 6-digit PIN, then click **`Done — Enter Console`**.
-3. *(Recommended)* Add `"dashboardPassword": "your-strong-password"` inside `pc-controller/config.json` and restart `run.bat` (or set `RP_DASHBOARD_PASSWORD`).
 
 ---
 

@@ -157,24 +157,8 @@ app.get('/api/auth/status', (req, res) => {
     res.json({ trusted: !required || !!rec, required, id: rec ? rec.id : null });
 });
 
-app.post('/api/auth/unlock', (req, res) => {
-    const ip = (req.socket && req.socket.remoteAddress) || 'unknown';
-    const failInfo = authFailuresByIp.get(ip);
+function issueTrustedBrowserCookie(req, res) {
     const now = Date.now();
-    if (failInfo && failInfo.blockedUntil > now) {
-        const waitSec = Math.max(1, Math.ceil((failInfo.blockedUntil - now) / 1000));
-        return res.status(429).json({ success: false, error: `Too many attempts · Wait ${waitSec}s` });
-    }
-
-    const candidate = req.body && typeof req.body.password === 'string' ? req.body.password : '';
-    if (!verifyPasswordTimingSafe(candidate, getActiveDashboardPassword())) {
-        const nextCount = (failInfo ? failInfo.count : 0) + 1;
-        const blockedUntil = nextCount >= 5 ? (now + 30000) : 0;
-        authFailuresByIp.set(ip, { count: nextCount >= 5 ? 0 : nextCount, blockedUntil });
-        return res.status(401).json({ success: false, error: 'Incorrect password' });
-    }
-
-    authFailuresByIp.delete(ip);
     const tokenId = crypto.randomBytes(24).toString('hex');
     const ua = String((req.headers && req.headers['user-agent']) || 'Browser').slice(0, 120);
     trustedBrowsersState.tokens[tokenId] = {
@@ -196,6 +180,27 @@ app.post('/api/auth/unlock', (req, res) => {
     ];
     if (isHttps) cookieParts.push('Secure');
     res.setHeader('Set-Cookie', cookieParts.join('; '));
+}
+
+app.post('/api/auth/unlock', (req, res) => {
+    const ip = (req.socket && req.socket.remoteAddress) || 'unknown';
+    const failInfo = authFailuresByIp.get(ip);
+    const now = Date.now();
+    if (failInfo && failInfo.blockedUntil > now) {
+        const waitSec = Math.max(1, Math.ceil((failInfo.blockedUntil - now) / 1000));
+        return res.status(429).json({ success: false, error: `Too many attempts · Wait ${waitSec}s` });
+    }
+
+    const candidate = req.body && typeof req.body.password === 'string' ? req.body.password : '';
+    if (!verifyPasswordTimingSafe(candidate, getActiveDashboardPassword())) {
+        const nextCount = (failInfo ? failInfo.count : 0) + 1;
+        const blockedUntil = nextCount >= 5 ? (now + 30000) : 0;
+        authFailuresByIp.set(ip, { count: nextCount >= 5 ? 0 : nextCount, blockedUntil });
+        return res.status(401).json({ success: false, error: 'Incorrect password' });
+    }
+
+    authFailuresByIp.delete(ip);
+    issueTrustedBrowserCookie(req, res);
     return res.json({ success: true });
 });
 
@@ -917,7 +922,8 @@ function saveConfig() {
             tailscaleHost: phoneConfig.tailscaleHost || '',
             lanIpOverride: phoneConfig.lanIpOverride || '',
             signalHost: phoneConfig.signalHost || '',
-            firebaseDbHost: phoneConfig.firebaseDbHost || ''
+            firebaseDbHost: phoneConfig.firebaseDbHost || '',
+            ...(phoneConfig.dashboardPassword ? { dashboardPassword: phoneConfig.dashboardPassword } : {})
         }, null, 2), 'utf8');
     } catch (_) {}
 }
@@ -1270,6 +1276,7 @@ function buildSetupStateSnapshot(includeSecrets = false) {
         deviceToken: includeSecrets ? phoneConfig.deviceToken : undefined,
         customPublicUrl: phoneConfig.customPublicUrl || '',
         hasCloudflareTunnelToken: !!(phoneConfig.cloudflareTunnelToken && phoneConfig.cloudflareTunnelToken.trim()),
+        hasDashboardPassword: isDashboardPasswordRequired(),
         tailscaleHost: phoneConfig.tailscaleHost || '',
         lanIpOverride: phoneConfig.lanIpOverride || '',
         signalHost: getSignalHost(),
@@ -5856,6 +5863,12 @@ app.post('/api/setup/configure', requireTrustedBrowser, (req, res) => {
     }
     if (typeof body.firebaseDbHost === 'string') {
         phoneConfig.firebaseDbHost = sanitizeHostInput(body.firebaseDbHost);
+    }
+    if (typeof body.dashboardPassword === 'string' && body.dashboardPassword.trim()) {
+        phoneConfig.dashboardPassword = body.dashboardPassword.trim().slice(0, 128);
+        if (!getValidTrustRecord(req)) {
+            issueTrustedBrowserCookie(req, res);
+        }
     }
     phoneConfig.setupCompleted = true;
     saveConfig();
