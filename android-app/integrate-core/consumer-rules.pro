@@ -1,0 +1,2 @@
+-keep class com.integrate.core.** { *; }
+-keep interface com.integrate.core.** { *; }

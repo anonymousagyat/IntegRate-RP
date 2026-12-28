@@ -117,7 +117,8 @@
         if (avatarEl) avatarEl.innerText = computeInitials(displayName);
         if (userNameEl) userNameEl.innerText = displayName;
         if (welcomeEl) {
-            welcomeEl.innerText = state.ownerName ? `Welcome back, ${state.ownerName}!` : 'Welcome to Integ®ate-RP';
+            const firstName = (state.ownerName || '').trim().split(/\s+/)[0];
+            welcomeEl.innerText = firstName ? `Welcome back, ${firstName}!` : 'Welcome to Integ®ate-RP';
         }
 
         const standbyPinEl = document.getElementById('overviewStandbyPin');
@@ -617,7 +618,7 @@
             }
             .setup-mode-grid {
                 display: grid;
-                grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+                grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
                 gap: 10px;
             }
             .setup-mode-card {
@@ -703,6 +704,12 @@
             }
             @media (max-width: 640px) {
                 .setup-pair-grid { grid-template-columns: 1fr !important; }
+                #setupWizardModal.app-modal-overlay { padding: 10px; }
+                .setup-header { padding: 14px 16px; }
+                .setup-steps-bar { padding: 10px 14px; }
+                .setup-step-pill { flex: 1 1 110px; font-size: 11px; padding: 7px 10px; }
+                .setup-body { padding: 14px 16px; }
+                .setup-footer { padding: 12px 16px; }
             }
         `;
         document.head.appendChild(style);
@@ -743,7 +750,7 @@
                                 <input type="text" id="setupOwnerName" class="setup-input" placeholder="e.g. Alex" maxlength="48">
                                 <div style="font-size:11px; color:#64748B; margin-top:4px;">Shown in your dashboard greeting and top-right operator profile badge.</div>
                             </div>
-                            <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap:12px;">
+                            <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap:12px;">
                                 <div>
                                     <label class="setup-field-label" for="setupControllerTitle">Controller Label</label>
                                     <input type="text" id="setupControllerTitle" class="setup-input" placeholder="Integ®ate-RP" maxlength="48">
@@ -802,7 +809,7 @@
 
                             <details class="setup-subcard" id="setupGroupRelayOptional" style="display:none;">
                                 <summary style="cursor:pointer; font-size:12px; font-weight:600; color:#C4B5FD;">Optional: Own Cloudflare Worker / Firebase RTDB Matchmaker (for 6-digit PIN auto-discovery across changing URLs)</summary>
-                                <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap:10px; margin-top:10px;">
+                                <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap:10px; margin-top:10px;">
                                     <div>
                                         <label class="setup-field-label" for="setupSignalHost">Cloudflare Worker Host</label>
                                         <input type="text" id="setupSignalHost" class="setup-input" placeholder="my-broker.myname.workers.dev" style="font-family:var(--font-mono);">
@@ -844,7 +851,7 @@
                                         </div>
                                     </div>
                                     <div style="font-size:11px; color:#94A3B8; line-height:1.45;">
-                                        Open <strong>Integ®ate-RP</strong> on Android → <strong>Settings → Pair / Change PIN → Connect via Tunnel / Direct URL</strong> and paste this config JSON or enter URL + PIN.
+                                        Open <strong>Integ®ate-RP</strong> on Android → tap <strong>PAIR WITH PC</strong> and paste this config JSON (or enter URL + 6-digit PIN).
                                     </div>
                                 </div>
                             </div>

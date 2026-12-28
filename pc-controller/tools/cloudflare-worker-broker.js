@@ -139,7 +139,7 @@ export default {
                 }
             }
 
-            // Step B: Optional Firebase RTDB Relay fallback (only when env.FIREBASE_URL is configured)
+            // Step B: Optional Firebase RTDB Relay fallback
             const firebaseBase = (env && env.FIREBASE_URL ? String(env.FIREBASE_URL).replace(/\/+$/, '') : '');
             if (!targetUrl && firebaseBase) {
                 try {

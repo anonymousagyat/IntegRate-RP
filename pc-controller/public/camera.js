@@ -7,6 +7,7 @@
     let isMirrorOn = false;
     let isFlipping = false;
     let flipTimeout = null;
+    let cameraWatchdogTimer = null;
 
     const urlParams = new URLSearchParams(window.location.search);
     const targetDeviceId = urlParams.get('deviceId');
@@ -53,27 +54,43 @@
     let isRafScheduled = false;
     let nextFrameBuffer = null;
 
+    function extractCameraFrame(buffer) {
+        const bytes = new Uint8Array(buffer);
+        if (bytes.length >= 4 && bytes[0] === 0x49 && bytes[1] === 0x52 && bytes[2] === 0x50) {
+            if (bytes[3] !== 0x02) return null; // Drop non-camera (screen) frames strictly
+            return buffer.slice(4);
+        }
+        if (bytes.length >= 2 && bytes[0] === 0xFF && bytes[1] === 0xD8) {
+            return buffer;
+        }
+        return null;
+    }
+
     function initWebSocket() {
         const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        const url = `${protocol}//${window.location.host}/ws-browser`;
+        const devQuery = targetDeviceId ? `&deviceId=${encodeURIComponent(targetDeviceId)}` : '';
+        const url = `${protocol}//${window.location.host}/ws-browser?channel=camera${devQuery}`;
         ws = new WebSocket(url);
         ws.binaryType = 'arraybuffer';
 
         ws.onopen = () => {
-            console.log('[Camera] Connected to gateway WebSocket');
+            console.log('[Camera] Connected to gateway WebSocket (isolated camera channel)');
             isConnected = true;
             updateConnectionStatus(true);
-            if (targetDeviceId) {
-                sendToGateway({ action: 'select_device', deviceId: targetDeviceId });
-            }
-            sendToGateway({ action: 'resume_stream' });
-            // Command the companion daemon to activate camera stream mode
-            sendToGateway({ action: 'set_mode', mode: 'camera' });
+            sendToGateway({
+                action: 'subscribe_stream',
+                channel: 'camera',
+                deviceId: targetDeviceId || null
+            });
+            requestCameraStart();
         };
 
         ws.onmessage = (event) => {
             if (event.data instanceof ArrayBuffer) {
-                renderVideoFrame(event.data);
+                const jpegBuffer = extractCameraFrame(event.data);
+                if (jpegBuffer) {
+                    renderVideoFrame(jpegBuffer);
+                }
                 return;
             }
             try {
@@ -97,9 +114,37 @@
         };
     }
 
+    function clearCameraWatchdog() {
+        if (cameraWatchdogTimer) {
+            clearTimeout(cameraWatchdogTimer);
+            cameraWatchdogTimer = null;
+        }
+    }
+
+    function requestCameraStart() {
+        clearCameraWatchdog();
+        sendToGateway({
+            action: 'subscribe_stream',
+            channel: 'camera',
+            deviceId: targetDeviceId || null
+        });
+        sendToGateway({ action: 'start_camera', front: isFacingFront });
+        cameraWatchdogTimer = setTimeout(() => {
+            cameraWatchdogTimer = null;
+            if (loadingOverlay && loadingOverlay.style.display !== 'none') {
+                showOverlay('Camera Timeout', 'No frames received from phone. Check phone Camera permission and tap Retry.', false);
+                if (btnRetryStream) btnRetryStream.style.display = 'inline-flex';
+                if (btnResumeStream) btnResumeStream.style.display = 'inline-flex';
+            }
+        }, 8000);
+    }
+
     function sendToGateway(payload) {
         if (ws && ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify(payload));
+            const outbound = targetDeviceId && !payload.deviceId
+                ? { ...payload, deviceId: targetDeviceId }
+                : payload;
+            ws.send(JSON.stringify(outbound));
         }
     }
 
@@ -147,7 +192,12 @@
             }
         }
 
+        if (targetDeviceId && msg.deviceId && msg.deviceId !== targetDeviceId) {
+            return;
+        }
+
         if (type === 'camera_info') {
+            clearCameraWatchdog();
             if (msg.streaming === false) {
                 console.warn('[Camera] Camera stream reported offline');
                 onFlipFinished();
@@ -163,6 +213,8 @@
             isTorchOn = !!msg.enabled;
             updateTorchUI();
         } else if (type === 'stream_error') {
+            if (msg.channel === 'screen') return;
+            clearCameraWatchdog();
             console.warn('[Camera] Stream error from phone:', msg.message);
             onFlipFinished();
             showOverlay('Camera Notice', msg.message || 'Camera sensor could not be started.', false);
@@ -173,6 +225,7 @@
 
     // Live Video Frame Rendering Engine (Zero Lag, vSync Buffered)
     function renderVideoFrame(buffer) {
+        clearCameraWatchdog();
         hideOverlay();
         if (isFlipping) {
             onFlipFinished();
@@ -308,10 +361,19 @@
         lblMirror.textContent = isMirrorOn ? 'Mirror: ON' : 'Mirror: OFF';
     }
 
-    function showToast(msg) {
+    let toastBannerTimer = null;
+
+    function showToast(msg, isError = false) {
         toastMessage.textContent = msg;
+        toastBanner.classList.toggle('is-error', !!isError);
+        const iconEl = document.getElementById('toastBannerIcon');
+        if (iconEl) {
+            iconEl.setAttribute('data-lucide', isError ? 'x' : 'check');
+            refreshIcons();
+        }
         toastBanner.classList.add('show');
-        setTimeout(() => {
+        if (toastBannerTimer) clearTimeout(toastBannerTimer);
+        toastBannerTimer = setTimeout(() => {
             toastBanner.classList.remove('show');
         }, 3200);
     }
@@ -371,7 +433,7 @@
             showToast(`Snapshot saved: ${filename}`);
         } catch (e) {
             console.error('[Camera] Snapshot error:', e);
-            showToast('Failed to save snapshot');
+            showToast('Failed to save snapshot', true);
         }
     });
 
@@ -392,7 +454,9 @@
     // Explicit Stop Camera Action
     btnStopCamera.addEventListener('click', () => {
         console.log('[Camera] Stopping camera feed and powering down sensor...');
-        sendToGateway({ action: 'stop_stream' });
+        clearCameraWatchdog();
+        sendToGateway({ action: 'stop_camera' });
+        sendToGateway({ action: 'subscribe_stream', channel: 'none', deviceId: targetDeviceId || null });
         showOverlay('Camera Stopped', 'Camera sensor powered down on phone to conserve battery.', false);
         if (btnResumeStream) btnResumeStream.style.display = 'inline-flex';
         if (btnRetryStream) btnRetryStream.style.display = 'none';
@@ -403,22 +467,21 @@
     btnResumeStream.addEventListener('click', () => {
         btnResumeStream.style.display = 'none';
         showOverlay('Starting Camera...', 'Activating camera sensor on phone...', true);
-        sendToGateway({ action: 'set_mode', mode: 'camera' });
+        requestCameraStart();
     });
 
     btnRetryStream.addEventListener('click', () => {
         btnRetryStream.style.display = 'none';
         showOverlay('Re-initializing Camera...', 'Requesting feed from companion station...', true);
-        sendToGateway({ action: 'set_mode', mode: 'camera' });
+        requestCameraStart();
     });
 
-    // Automatically stop phone camera when browser tab is closed or navigated away
-    window.addEventListener('beforeunload', () => {
-        sendToGateway({ action: 'stop_stream' });
-    });
-    window.addEventListener('pagehide', () => {
-        sendToGateway({ action: 'stop_stream' });
-    });
+    // Unsubscribe this camera tab cleanly without stopping unrelated screen control tabs
+    function releaseCameraTabSubscription() {
+        sendToGateway({ action: 'subscribe_stream', channel: 'none', deviceId: targetDeviceId || null });
+    }
+    window.addEventListener('beforeunload', releaseCameraTabSubscription);
+    window.addEventListener('pagehide', releaseCameraTabSubscription);
 
     // Initialize
     refreshIcons();

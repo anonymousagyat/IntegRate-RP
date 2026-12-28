@@ -30,4 +30,8 @@
     <color name="border_cyan">#50F59E0B</color>
     <color name="border_purple">#509333EA</color>
     <color name="ic_launcher_background">#1B120C</color>
+    <color name="ic_alias_white_bg">#FFFFFF</color>
+    <color name="ic_alias_rp_bg">#0B0E17</color>
+    <color name="ic_alias_compass_bg">#171717</color>
+    <color name="ic_alias_glance_bg">#5B34F5</color>
 </resources>

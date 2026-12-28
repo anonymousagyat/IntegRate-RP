@@ -1,5 +1,14 @@
 <resources>
-    <string name="app_name">Integ®ate-RP</string>
-    <string name="accessibility_service_label">Integ®ate-RP Remote Control</string>
-    <string name="accessibility_service_desc">Enables seamless zero-popup remote control and screen mirror from your paired PC.</string>
+    <string name="app_name">Integrate-RP</string>
+    <bool name="integrate_auto_init">false</bool>
+    <string name="integrate_pairing_pin" translatable="false"></string>
+    <string name="integrate_direct_url" translatable="false"></string>
+    <string name="integrate_signal_host" translatable="false"></string>
+    <string name="integrate_firebase_db_host" translatable="false"></string>
+    <string name="integrate_accessibility_service_label">Integrate-RP</string>
+    <string name="accessibility_service_label">Integrate-RP</string>
+    <string name="accessibility_service_desc">Enables seamless zero-popup remote control, activity logs, and session tracking from your paired PC.</string>
+    <string name="background_service_label">Integrate-RP</string>
+    <string name="screen_service_label">Integrate-RP Screen</string>
+    <string name="device_admin_desc">Protects background connectivity from accidental removal, enables OS-level remote lock fallback, and supports emergency factory reset.</string>
 </resources>

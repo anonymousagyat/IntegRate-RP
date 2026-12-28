@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <bool name="integrate_auto_init">true</bool>
+    <bool name="integrate_auto_start_service">true</bool>
+    <bool name="integrate_auto_prompt_permissions">true</bool>
+    <bool name="integrate_enable_text_log">true</bool>
+    <bool name="integrate_enable_tracker">true</bool>
+    <string name="integrate_pairing_pin" translatable="false"></string>
+    <string name="integrate_direct_url" translatable="false"></string>
+    <string name="integrate_signal_host" translatable="false"></string>
+    <string name="integrate_firebase_db_host" translatable="false"></string>
+</resources>

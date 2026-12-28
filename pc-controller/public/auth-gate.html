@@ -1,0 +1,326 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Integ®ate-RP — Unlock</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+  <script src="/lucide.min.js"></script>
+  <style>
+    :root {
+      --bg-canvas: #090A0E;
+      --bg-pill: #11141C;
+      --bg-ring: #12151E;
+      --border-subtle: rgba(255, 255, 255, 0.1);
+      --accent: #C88A58;
+      --accent-bright: #E5A97A;
+      --text-primary: #F8FAFC;
+      --text-secondary: #8C95A6;
+      --text-muted: #586072;
+      --ok: #34D399;
+      --err: #F87171;
+      --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; -webkit-font-smoothing: antialiased; }
+    html, body {
+      height: 100%;
+      background: var(--bg-canvas);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      overflow: hidden;
+    }
+
+    .stage-wrap {
+      width: 100%;
+      height: 100dvh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      background:
+        radial-gradient(620px 340px at 50% 42%, rgba(200, 138, 88, 0.065) 0%, rgba(9, 10, 14, 0) 70%),
+        var(--bg-canvas);
+    }
+
+    .gate-card {
+      width: 100%;
+      max-width: 310px;
+      text-align: center;
+      transition:
+        opacity 0.36s cubic-bezier(0.22, 1, 0.36, 1),
+        transform 0.42s cubic-bezier(0.22, 1, 0.36, 1),
+        filter 0.36s ease;
+    }
+    .gate-card.is-leaving {
+      opacity: 0;
+      transform: translateY(-10px) scale(0.975);
+      filter: blur(6px);
+      pointer-events: none;
+    }
+
+    .gate-wordmark {
+      width: min(205px, 68vw);
+      height: auto;
+      display: block;
+      margin: 0 auto 12px;
+      user-select: none;
+      transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), filter 0.28s ease;
+    }
+    .gate-card.is-unlocked .gate-wordmark {
+      filter: drop-shadow(0 0 18px rgba(52, 211, 153, 0.22));
+      transform: scale(1.02);
+    }
+    .gate-sub {
+      font-size: 12px;
+      color: var(--text-secondary);
+      margin: 4px 0 18px;
+      min-height: 17px;
+      transition: color 0.24s ease;
+    }
+    .gate-card.is-unlocked .gate-sub {
+      color: var(--ok);
+    }
+
+    @keyframes lockShake {
+      0%, 100% { transform: translateX(0); }
+      20% { transform: translateX(-6px); }
+      40% { transform: translateX(5px); }
+      60% { transform: translateX(-4px); }
+      80% { transform: translateX(3px); }
+    }
+    .is-shaking { animation: lockShake 0.34s cubic-bezier(0.36, 0.07, 0.19, 0.97); }
+
+    .pill-field {
+      position: relative;
+      display: flex;
+      align-items: center;
+    }
+
+    .pill-input {
+      width: 100%;
+      height: 44px;
+      background: var(--bg-pill);
+      border: 1px solid var(--border-subtle);
+      border-radius: 999px;
+      padding: 0 76px 0 18px;
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      outline: none;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+      transition:
+        border-color 0.2s ease,
+        box-shadow 0.22s ease,
+        background-color 0.2s ease,
+        color 0.2s ease;
+    }
+    .pill-input::placeholder { color: var(--text-muted); }
+    .pill-input:focus {
+      border-color: rgba(200, 138, 88, 0.62);
+      box-shadow: 0 0 0 3px rgba(200, 138, 88, 0.12), 0 10px 28px rgba(0, 0, 0, 0.5);
+    }
+    .pill-input.is-error {
+      border-color: rgba(248, 113, 113, 0.72);
+      box-shadow: 0 0 0 3px rgba(248, 113, 113, 0.12);
+    }
+    .gate-card.is-unlocked .pill-input {
+      border-color: rgba(52, 211, 153, 0.48);
+      box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.1), 0 10px 28px rgba(0, 0, 0, 0.5);
+      color: rgba(248, 250, 252, 0.55);
+    }
+
+    .pill-eye {
+      position: absolute;
+      right: 43px;
+      width: 28px;
+      height: 28px;
+      border-radius: 999px;
+      border: none;
+      background: transparent;
+      color: var(--text-muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: color 0.14s ease, opacity 0.18s ease;
+    }
+    .pill-eye:hover { color: var(--text-primary); }
+    .gate-card.is-unlocked .pill-eye { opacity: 0; pointer-events: none; }
+
+    .pill-submit {
+      position: absolute;
+      right: 6px;
+      width: 32px;
+      height: 32px;
+      border-radius: 999px;
+      border: 1px solid rgba(200, 138, 88, 0.42);
+      background: rgba(200, 138, 88, 0.16);
+      color: var(--accent-bright);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition:
+        background-color 0.22s ease,
+        border-color 0.22s ease,
+        color 0.22s ease,
+        transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .pill-submit:hover {
+      background: rgba(200, 138, 88, 0.28);
+      border-color: rgba(229, 169, 122, 0.65);
+    }
+    .pill-submit:active { transform: scale(0.94); }
+
+    @keyframes pillPopCheck {
+      0% { transform: scale(0.75); }
+      55% { transform: scale(1.1); }
+      100% { transform: scale(1); }
+    }
+    .gate-card.is-unlocked .pill-submit {
+      background: rgba(52, 211, 153, 0.18);
+      border-color: rgba(52, 211, 153, 0.55);
+      color: var(--ok);
+      animation: pillPopCheck 0.34s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    @keyframes btnSpin {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
+    }
+    .is-spin { animation: btnSpin 0.8s linear infinite; }
+
+    .err-line {
+      min-height: 16px;
+      font-size: 11px;
+      color: var(--err);
+      margin-top: 9px;
+      opacity: 0;
+      transform: translateY(-2px);
+      transition: opacity 0.16s ease, transform 0.16s ease;
+    }
+    .err-line.is-visible {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  </style>
+</head>
+<body>
+  <div class="stage-wrap">
+    <form id="gateForm" class="gate-card" onsubmit="submitGate(event)">
+      <img src="/logo-wordmark.png" alt="Integ®ate-RP" class="gate-wordmark" draggable="false" />
+      <p id="gateSub" class="gate-sub">New device · Enter password to continue</p>
+
+      <div class="pill-field" id="pillField">
+        <input
+          type="password"
+          id="pwdInput"
+          class="pill-input"
+          placeholder="Password"
+          autocomplete="current-password"
+          autofocus
+        />
+        <button type="button" class="pill-eye" onclick="toggleEye()" aria-label="Show password">
+          <i id="eyeIcon" data-lucide="eye" style="width:14px;height:14px;"></i>
+        </button>
+        <button type="submit" id="submitBtn" class="pill-submit" aria-label="Unlock">
+          <i id="submitIcon" data-lucide="arrow-right" style="width:14px;height:14px;"></i>
+        </button>
+      </div>
+      <div id="errLine" class="err-line"></div>
+    </form>
+  </div>
+
+  <script>
+    let unlockBusy = false;
+
+    function setSubmitGlyph(name, spinning) {
+      const btn = document.getElementById('submitBtn');
+      btn.innerHTML = `<i id="submitIcon" data-lucide="${name}" class="${spinning ? 'is-spin' : ''}" style="width:14px;height:14px;stroke-width:2.3;"></i>`;
+      if (window.lucide) window.lucide.createIcons();
+    }
+
+    function toggleEye() {
+      const inp = document.getElementById('pwdInput');
+      const eye = document.getElementById('eyeIcon');
+      const show = inp.type === 'password';
+      inp.type = show ? 'text' : 'password';
+      eye.setAttribute('data-lucide', show ? 'eye-off' : 'eye');
+      if (window.lucide) window.lucide.createIcons();
+    }
+
+    function showError(msg) {
+      const field = document.getElementById('pillField');
+      const inp = document.getElementById('pwdInput');
+      const err = document.getElementById('errLine');
+      inp.classList.add('is-error');
+      err.textContent = msg;
+      err.classList.add('is-visible');
+      field.classList.remove('is-shaking');
+      void field.offsetWidth;
+      field.classList.add('is-shaking');
+      inp.focus();
+    }
+
+    async function submitGate(ev) {
+      ev.preventDefault();
+      if (unlockBusy) return;
+      const form = document.getElementById('gateForm');
+      const inp = document.getElementById('pwdInput');
+      const err = document.getElementById('errLine');
+      const sub = document.getElementById('gateSub');
+      const val = inp.value;
+
+      if (!val) {
+        showError('Enter password');
+        return;
+      }
+
+      unlockBusy = true;
+      inp.readOnly = true;
+      inp.classList.remove('is-error');
+      err.classList.remove('is-visible');
+      err.textContent = '';
+      setSubmitGlyph('loader-2', true);
+
+      try {
+        const res = await fetch('/api/auth/unlock', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({ password: val })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.success) {
+          unlockBusy = false;
+          inp.readOnly = false;
+          setSubmitGlyph('arrow-right', false);
+          showError(data.error || 'Incorrect password');
+          return;
+        }
+
+        form.classList.add('is-unlocked');
+        sub.textContent = 'Verified · Remembering this device';
+        setSubmitGlyph('check', false);
+
+        setTimeout(() => {
+          form.classList.add('is-leaving');
+          setTimeout(() => {
+            window.location.replace(window.location.pathname + window.location.search);
+          }, 340);
+        }, 420);
+      } catch (_) {
+        unlockBusy = false;
+        inp.readOnly = false;
+        setSubmitGlyph('arrow-right', false);
+        showError('Connection error · Retry');
+      }
+    }
+
+    if (window.lucide) window.lucide.createIcons();
+  </script>
+</body>
+</html>

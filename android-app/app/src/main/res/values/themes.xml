@@ -5,6 +5,13 @@
         <item name="android:statusBarColor">@color/bg_dark</item>
     </style>
 
+    <style name="IntegrateTheme.Permissions" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">#F59E0B</item>
+        <item name="android:windowBackground">#000000</item>
+        <item name="android:statusBarColor">#000000</item>
+        <item name="android:navigationBarColor">#000000</item>
+    </style>
+
     <style name="Theme.AnoLink" parent="Theme.Testcnnct" />
 
     <style name="CyberDialogAnimation">

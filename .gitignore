@@ -35,6 +35,9 @@ app_icons/
 pc-controller/config.json
 pc-controller/fleet_registry.json
 pc-controller/blocked_devices.json
+pc-controller/blocked_numbers.json
 pc-controller/downloads_history.json
 pc-controller/recordings/
+pc-controller/tracker_vault/
 pc-controller/tunnel_url.txt
+pc-controller/trusted_browsers.json

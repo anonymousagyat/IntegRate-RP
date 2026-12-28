@@ -21,11 +21,227 @@ console.log('[Integ®ate-RP] Initializing Unified PC-to-Phone Controller Engine.
 
 const app = express();
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: '4mb' }));
 
-// Serve luxury unified command center at root
-app.get('/', (req, res) => {
-    res.sendFile(path.join(__dirname, 'public', 'index.html'));
+// =====================================================
+// New-Device Browser Access Gate (Trusted Browser Persistence)
+// =====================================================
+const TRUSTED_BROWSERS_PATH = path.join(__dirname, 'trusted_browsers.json');
+const TRUST_COOKIE_NAME = 'rp_trust';
+const DEFAULT_DASHBOARD_PASSWORD = process.env.RP_DASHBOARD_PASSWORD || '';
+const AUTH_GATE_HTML_PATH = path.join(__dirname, 'public', 'auth-gate.html');
+const authFailuresByIp = new Map();
+
+let trustedBrowsersState = {
+    signingKey: '',
+    tokens: {}
+};
+
+function loadTrustedBrowsers() {
+    let dirty = false;
+    try {
+        if (fs.existsSync(TRUSTED_BROWSERS_PATH)) {
+            const raw = fs.readFileSync(TRUSTED_BROWSERS_PATH, 'utf8');
+            const parsed = JSON.parse(raw);
+            if (parsed && typeof parsed === 'object') {
+                if (typeof parsed.signingKey === 'string' && parsed.signingKey.length >= 32) {
+                    trustedBrowsersState.signingKey = parsed.signingKey;
+                }
+                if (parsed.tokens && typeof parsed.tokens === 'object') {
+                    trustedBrowsersState.tokens = parsed.tokens;
+                }
+            }
+        }
+    } catch (_) {}
+    if (!trustedBrowsersState.signingKey) {
+        trustedBrowsersState.signingKey = crypto.randomBytes(32).toString('hex');
+        dirty = true;
+    }
+    if (dirty || !fs.existsSync(TRUSTED_BROWSERS_PATH)) {
+        saveTrustedBrowsers();
+    }
+}
+
+function saveTrustedBrowsers() {
+    try {
+        fs.writeFileSync(TRUSTED_BROWSERS_PATH, JSON.stringify(trustedBrowsersState, null, 2), 'utf8');
+    } catch (_) {}
+}
+
+loadTrustedBrowsers();
+
+function getActiveDashboardPassword() {
+    return (phoneConfig && typeof phoneConfig.dashboardPassword === 'string' && phoneConfig.dashboardPassword)
+        ? phoneConfig.dashboardPassword
+        : DEFAULT_DASHBOARD_PASSWORD;
+}
+
+function verifyPasswordTimingSafe(candidate, expected) {
+    const a = crypto.createHash('sha256').update(String(candidate || ''), 'utf8').digest();
+    const b = crypto.createHash('sha256').update(String(expected || ''), 'utf8').digest();
+    return crypto.timingSafeEqual(a, b);
+}
+
+function signTrustToken(tokenId) {
+    const sig = crypto.createHmac('sha256', trustedBrowsersState.signingKey).update(tokenId).digest('hex');
+    return `${tokenId}.${sig}`;
+}
+
+function parseCookiesHeader(cookieHeader) {
+    const out = {};
+    if (!cookieHeader || typeof cookieHeader !== 'string') return out;
+    const parts = cookieHeader.split(';');
+    for (const part of parts) {
+        const idx = part.indexOf('=');
+        if (idx <= 0) continue;
+        const k = part.slice(0, idx).trim();
+        const v = part.slice(idx + 1).trim();
+        try {
+            out[k] = decodeURIComponent(v);
+        } catch (_) {
+            out[k] = v;
+        }
+    }
+    return out;
+}
+
+function getValidTrustRecord(req) {
+    const cookies = parseCookiesHeader(req && req.headers && req.headers.cookie);
+    const rawToken = cookies[TRUST_COOKIE_NAME];
+    if (!rawToken || !rawToken.includes('.')) return null;
+    const dotIdx = rawToken.indexOf('.');
+    const tokenId = rawToken.slice(0, dotIdx);
+    const sigHex = rawToken.slice(dotIdx + 1);
+    if (!tokenId || !sigHex || !trustedBrowsersState.tokens[tokenId]) return null;
+    const expectedHex = crypto.createHmac('sha256', trustedBrowsersState.signingKey).update(tokenId).digest('hex');
+    const a = Buffer.from(sigHex, 'utf8');
+    const b = Buffer.from(expectedHex, 'utf8');
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+    return trustedBrowsersState.tokens[tokenId];
+}
+
+function isDashboardPasswordRequired() {
+    return !!getActiveDashboardPassword();
+}
+
+function isBrowserTrusted(req) {
+    if (!isDashboardPasswordRequired()) return true;
+    return !!getValidTrustRecord(req);
+}
+
+function hasValidPhoneDeviceToken(req) {
+    const token = (req && req.headers && req.headers['x-device-token'])
+        || (req && req.query && req.query.token)
+        || (req && req.body && req.body.token);
+    return !!(token && phoneConfig && phoneConfig.deviceToken && String(token).trim() === String(phoneConfig.deviceToken).trim());
+}
+
+function serveAuthGateHtml(res) {
+    res.setHeader('Cache-Control', 'no-store');
+    if (fs.existsSync(AUTH_GATE_HTML_PATH)) {
+        return res.status(200).sendFile(AUTH_GATE_HTML_PATH);
+    }
+    return res.status(401).send('Authentication required.');
+}
+
+function requireTrustedBrowser(req, res, next) {
+    if (isBrowserTrusted(req) || hasValidPhoneDeviceToken(req)) {
+        return next();
+    }
+    return res.status(401).json({ success: false, error: 'Authentication required' });
+}
+
+app.get('/api/auth/status', (req, res) => {
+    const rec = getValidTrustRecord(req);
+    const required = isDashboardPasswordRequired();
+    res.json({ trusted: !required || !!rec, required, id: rec ? rec.id : null });
+});
+
+app.post('/api/auth/unlock', (req, res) => {
+    const ip = (req.socket && req.socket.remoteAddress) || 'unknown';
+    const failInfo = authFailuresByIp.get(ip);
+    const now = Date.now();
+    if (failInfo && failInfo.blockedUntil > now) {
+        const waitSec = Math.max(1, Math.ceil((failInfo.blockedUntil - now) / 1000));
+        return res.status(429).json({ success: false, error: `Too many attempts · Wait ${waitSec}s` });
+    }
+
+    const candidate = req.body && typeof req.body.password === 'string' ? req.body.password : '';
+    if (!verifyPasswordTimingSafe(candidate, getActiveDashboardPassword())) {
+        const nextCount = (failInfo ? failInfo.count : 0) + 1;
+        const blockedUntil = nextCount >= 5 ? (now + 30000) : 0;
+        authFailuresByIp.set(ip, { count: nextCount >= 5 ? 0 : nextCount, blockedUntil });
+        return res.status(401).json({ success: false, error: 'Incorrect password' });
+    }
+
+    authFailuresByIp.delete(ip);
+    const tokenId = crypto.randomBytes(24).toString('hex');
+    const ua = String((req.headers && req.headers['user-agent']) || 'Browser').slice(0, 120);
+    trustedBrowsersState.tokens[tokenId] = {
+        id: tokenId,
+        label: ua,
+        createdAt: now,
+        lastSeenAt: now
+    };
+    saveTrustedBrowsers();
+
+    const signedVal = encodeURIComponent(signTrustToken(tokenId));
+    const isHttps = !!(req.secure || (req.headers && req.headers['x-forwarded-proto'] === 'https'));
+    const cookieParts = [
+        `${TRUST_COOKIE_NAME}=${signedVal}`,
+        'Path=/',
+        'HttpOnly',
+        'SameSite=Lax',
+        'Max-Age=315360000'
+    ];
+    if (isHttps) cookieParts.push('Secure');
+    res.setHeader('Set-Cookie', cookieParts.join('; '));
+    return res.json({ success: true });
+});
+
+app.post('/api/auth/logout', (req, res) => {
+    const rec = getValidTrustRecord(req);
+    if (rec && rec.id && trustedBrowsersState.tokens[rec.id]) {
+        delete trustedBrowsersState.tokens[rec.id];
+        saveTrustedBrowsers();
+    }
+    res.setHeader('Set-Cookie', `${TRUST_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
+    res.json({ success: true });
+});
+
+app.post('/api/auth/revoke-others', requireTrustedBrowser, (req, res) => {
+    const current = getValidTrustRecord(req);
+    const keepId = current ? current.id : null;
+    const nextTokens = {};
+    if (keepId && trustedBrowsersState.tokens[keepId]) {
+        nextTokens[keepId] = trustedBrowsersState.tokens[keepId];
+    }
+    trustedBrowsersState.tokens = nextTokens;
+    saveTrustedBrowsers();
+    res.json({ success: true });
+});
+
+// Protect HTML entry pages and private client scripts for unrecognized browsers
+app.get(['/', '/index.html', '/viewer.html', '/camera.html', '/explorer.html', '/portal.html', '/viewer.js', '/camera.js', '/explorer.js', '/setup-wizard.js'], (req, res, next) => {
+    if (isBrowserTrusted(req)) {
+        if (req.path === '/') {
+            return res.sendFile(path.join(__dirname, 'public', 'index.html'));
+        }
+        return next();
+    }
+    if (req.path.endsWith('.js')) {
+        return res.status(401).type('application/javascript').send('/* Unauthorized */');
+    }
+    return serveAuthGateHtml(res);
+});
+
+app.get('/icons/app_default.png', (req, res) => {
+    const appIconPath = path.join(__dirname, '..', 'android-app', 'app', 'src', 'main', 'res', 'mipmap-xxxhdpi', 'ic_launcher.png');
+    res.setHeader('Cache-Control', 'no-store');
+    if (fs.existsSync(appIconPath)) {
+        return res.sendFile(appIconPath);
+    }
+    return res.sendFile(path.join(__dirname, 'public', 'logo.png'));
 });
 
 app.use(express.static(path.join(__dirname, 'public')));
@@ -67,6 +283,7 @@ const wssPhone = new WebSocket.Server({ noServer: true });
 let activePhoneWs = null;
 let preferredActiveDeviceId = null;
 const connectedPhones = new Map(); // Active connected sessions: deviceId -> { ws, name, model, ip, isLan, rtt, telemetry }
+const activeUploadTargets = new Map(); // uploadId -> deviceId (pins chunks to the upload's target phone)
 
 // Persistent Fleet Registry: Keeps all devices that have connected at least once
 const FLEET_REGISTRY_PATH = path.join(__dirname, 'fleet_registry.json');
@@ -80,7 +297,11 @@ function loadFleetRegistry() {
             if (Array.isArray(list)) {
                 for (const item of list) {
                     if (item && item.id && !item.id.includes('test_probe') && !item.name.includes('Test Probe')) {
-                        knownDeviceRegistry.set(item.id, item);
+                        knownDeviceRegistry.set(item.id, {
+                            ...item,
+                            rtt: null,
+                            avgRtt: null
+                        });
                     }
                 }
                 console.log(`[Fleet] Loaded ${knownDeviceRegistry.size} persistent device(s) from registry.`);
@@ -145,6 +366,133 @@ function broadcastBlockedDevices() {
     });
 }
 
+// Persistent Blocked Phone Numbers Registry (mirrors phone-resident CallScreeningService list)
+const BLOCKED_NUMBERS_PATH = path.join(__dirname, 'blocked_numbers.json');
+let blockedNumbers = new Map(); // canonical digitsKey -> entry
+let phoneCallScreeningActive = false;
+
+function normalizePhoneDigits(raw) {
+    return String(raw || '').replace(/[^0-9]/g, '');
+}
+
+function phoneNumbersMatch(aRaw, bRaw) {
+    const a = normalizePhoneDigits(aRaw);
+    const b = normalizePhoneDigits(bRaw);
+    if (!a || !b) return false;
+    if (a === b) return true;
+    return a.length >= 10 && b.length >= 10 && a.slice(-10) === b.slice(-10);
+}
+
+function findBlockedNumberEntry(rawNumber) {
+    const targetDigits = normalizePhoneDigits(rawNumber);
+    if (!targetDigits && !rawNumber) return null;
+    for (const entry of blockedNumbers.values()) {
+        if (phoneNumbersMatch(entry.digitsKey, targetDigits) || phoneNumbersMatch(entry.number, rawNumber)) {
+            return entry;
+        }
+    }
+    return null;
+}
+
+function loadBlockedNumbers() {
+    try {
+        if (fs.existsSync(BLOCKED_NUMBERS_PATH)) {
+            const raw = fs.readFileSync(BLOCKED_NUMBERS_PATH, 'utf8');
+            const list = JSON.parse(raw);
+            if (Array.isArray(list)) {
+                for (const item of list) {
+                    const digits = normalizePhoneDigits(item && (item.digitsKey || item.number));
+                    if (digits) {
+                        const key = digits.length >= 10 ? digits.slice(-10) : digits;
+                        blockedNumbers.set(key, {
+                            id: item.id || `blk_${item.blockedAt || Date.now()}`,
+                            number: item.number || digits,
+                            digitsKey: digits,
+                            label: item.label || '',
+                            blockedAt: item.blockedAt || Date.now(),
+                            blockedCallsCount: Number(item.blockedCallsCount) || 0,
+                            lastBlockedAt: Number(item.lastBlockedAt) || 0
+                        });
+                    }
+                }
+                console.log(`[Dialer] Loaded ${blockedNumbers.size} blocked phone number rule(s).`);
+            }
+        }
+    } catch (err) {
+        console.warn('[Dialer] Could not load blocked_numbers.json:', err.message);
+    }
+}
+
+function saveBlockedNumbers() {
+    try {
+        const list = Array.from(blockedNumbers.values());
+        fs.writeFileSync(BLOCKED_NUMBERS_PATH, JSON.stringify(list, null, 2), 'utf8');
+    } catch (err) {
+        console.warn('[Dialer] Could not save blocked_numbers.json:', err.message);
+    }
+}
+
+function getBlockedNumbersList() {
+    return Array.from(blockedNumbers.values()).sort((a, b) => (b.blockedAt || 0) - (a.blockedAt || 0));
+}
+
+function blockPhoneNumberRule(rawNumber, label = '') {
+    const trimmed = String(rawNumber || '').trim();
+    const digits = normalizePhoneDigits(trimmed);
+    if (!digits) return null;
+    const key = digits.length >= 10 ? digits.slice(-10) : digits;
+    const existing = blockedNumbers.get(key);
+    const now = Date.now();
+    const entry = {
+        id: existing ? existing.id : `blk_${now}`,
+        number: trimmed,
+        digitsKey: digits,
+        label: String(label || '').trim() || (existing ? existing.label : ''),
+        blockedAt: existing ? existing.blockedAt : now,
+        blockedCallsCount: existing ? (existing.blockedCallsCount || 0) : 0,
+        lastBlockedAt: existing ? (existing.lastBlockedAt || 0) : 0
+    };
+    blockedNumbers.set(key, entry);
+    saveBlockedNumbers();
+    return entry;
+}
+
+function unblockPhoneNumberRule(rawNumberOrId) {
+    const target = String(rawNumberOrId || '').trim();
+    const digits = normalizePhoneDigits(target);
+    let removed = null;
+    for (const [key, entry] of blockedNumbers.entries()) {
+        if (entry.id === target || phoneNumbersMatch(entry.digitsKey, digits) || phoneNumbersMatch(entry.number, target)) {
+            removed = entry;
+            blockedNumbers.delete(key);
+        }
+    }
+    if (removed) saveBlockedNumbers();
+    return removed;
+}
+
+function broadcastBlockedNumbers() {
+    broadcastToBrowsers({
+        type: 'blocked_numbers_update',
+        blockedNumbers: getBlockedNumbersList(),
+        callScreeningActive: phoneCallScreeningActive
+    });
+}
+
+function syncBlockedNumbersToConnectedPhones() {
+    const list = getBlockedNumbersList();
+    if (list.length === 0) return;
+    for (const dev of connectedPhones.values()) {
+        if (dev && dev.ws && dev.ws.readyState === WebSocket.OPEN) {
+            try {
+                dev.ws.send(JSON.stringify({ action: 'sync_blocked_numbers', numbers: list }));
+            } catch (_) {}
+        }
+    }
+}
+
+loadBlockedNumbers();
+
 function normStr(v) {
     return (v === undefined || v === null) ? '' : String(v).trim();
 }
@@ -153,6 +501,8 @@ function extractDeviceIdentity(msg, cleanIp) {
     const nested = (msg && typeof msg.identity === 'object' && msg.identity) ? msg.identity : {};
     const androidId = normStr(msg.androidId || nested.androidId);
     const installUuid = normStr(msg.installUuid || nested.installUuid);
+    const packageName = normStr(msg.packageName || nested.packageName);
+    const hasTrackingMedia = !!(msg.hasTrackingMedia || nested.hasTrackingMedia || packageName === 'com.projectt.app');
     const manufacturer = normStr(msg.manufacturer || nested.manufacturer || (msg.telemetry && msg.telemetry.manufacturer));
     const brand = normStr(msg.brand || nested.brand);
     const model = normStr(msg.model || nested.model || (msg.telemetry && msg.telemetry.model) || msg.deviceName);
@@ -176,6 +526,8 @@ function extractDeviceIdentity(msg, cleanIp) {
         hardwareId,
         androidId,
         installUuid,
+        packageName,
+        hasTrackingMedia,
         identitySignature,
         manufacturer,
         brand,
@@ -275,6 +627,7 @@ function disconnectAndCleanDevice(deviceId, opts = {}) {
     knownDeviceRegistry.delete(deviceId);
     deviceNotifications.delete(deviceId);
     deviceMacros.delete(deviceId);
+    deviceContacts.delete(deviceId);
     saveFleetRegistry();
 
     for (const sock of socketsToClose) {
@@ -299,14 +652,18 @@ function disconnectAndCleanDevice(deviceId, opts = {}) {
         if (nextWs) {
             activePhoneWs = nextWs;
             connectionState = 'CONNECTED';
+            lastPhoneRttMs = getDeviceRtt(nextWs) ?? -1;
             broadcastToBrowsers({
                 type: 'status_change',
                 state: 'CONNECTED',
+                rtt: getDeviceRtt(nextWs),
+                avgRtt: getDeviceAvgRtt(nextWs),
                 phoneConfig: { ...getSafePhoneConfig(), ip: nextWs.deviceIp, isTunnel: !nextWs.isLan }
             });
         } else {
             activePhoneWs = null;
             connectionState = 'DISCONNECTED';
+            lastPhoneRttMs = -1;
             if (activeMkvWriter) stopServerRecording();
             if (activeWavWriter) stopServerMicRecording();
             if (activeCameraMkvWriter) stopServerCameraRecording();
@@ -314,6 +671,8 @@ function disconnectAndCleanDevice(deviceId, opts = {}) {
             broadcastToBrowsers({
                 type: 'status_change',
                 state: connectionState,
+                rtt: null,
+                avgRtt: null,
                 phoneConfig: getSafePhoneConfig()
             });
         }
@@ -471,7 +830,7 @@ function isLocalRequest(req) {
     return remoteIp === '127.0.0.1' || remoteIp === '::1' || remoteIp === '::ffff:127.0.0.1';
 }
 
-// Persistent configuration state
+// Persistent configuration state (Clean First-Run Open-Source Defaults)
 let phoneConfig = {
     setupCompleted: false,
     ownerName: '',
@@ -518,6 +877,7 @@ function loadSavedConfig() {
             if (typeof parsed.lanIpOverride === 'string') phoneConfig.lanIpOverride = parsed.lanIpOverride.trim();
             if (typeof parsed.signalHost === 'string') phoneConfig.signalHost = sanitizeHostInput(parsed.signalHost);
             if (typeof parsed.firebaseDbHost === 'string') phoneConfig.firebaseDbHost = sanitizeHostInput(parsed.firebaseDbHost);
+            if (typeof parsed.dashboardPassword === 'string' && parsed.dashboardPassword) phoneConfig.dashboardPassword = parsed.dashboardPassword;
         }
     } catch (_) {}
 
@@ -565,13 +925,223 @@ let connectionState = 'DISCONNECTED'; // DISCONNECTED, CONNECTING, CONNECTED
 let phoneSocket = null;
 let telemetryCache = null;
 let lastTelemetryTime = null;
-let currentMode = 'idle'; // 'idle', 'skeleton', 'video', 'silent', 'camera'
+let currentMode = 'idle'; // Legacy default screen mode alias ('idle', 'skeleton', 'video', 'silent')
+const STREAM_MAGIC_0 = 0x49; // 'I'
+const STREAM_MAGIC_1 = 0x52; // 'R'
+const STREAM_MAGIC_2 = 0x50; // 'P'
+const STREAM_CH_SCREEN = 0x01;
+const STREAM_CH_CAMERA = 0x02;
+const phoneStreamStates = new Map(); // deviceId -> { screenMode, screenPaused, cameraActive, lastRequestedChannel }
+let activeMkvWriterDeviceId = null;
+let activeCameraMkvWriterDeviceId = null;
+
+function getPhoneStreamState(deviceId) {
+    const key = deviceId || '__default__';
+    let st = phoneStreamStates.get(key);
+    if (!st) {
+        st = {
+            screenMode: 'idle',
+            screenPaused: true,
+            cameraActive: false,
+            lastRequestedChannel: 'screen',
+            supportsSplitChannels: false
+        };
+        phoneStreamStates.set(key, st);
+    }
+    return st;
+}
+
+function getRoutingDefaultDeviceId() {
+    return (activePhoneWs && activePhoneWs.deviceId) || preferredActiveDeviceId || getFallbackDeviceId() || null;
+}
+
+function dispatchPhoneStreamCommand(targetDeviceId, kind, params = {}) {
+    const devId = targetDeviceId || getRoutingDefaultDeviceId();
+    const st = getPhoneStreamState(devId);
+    const devArg = targetDeviceId || undefined;
+    const isV2 = !!st.supportsSplitChannels;
+
+    if (isV2) {
+        if (kind === 'set_screen_mode') {
+            sendToPhone({ action: 'set_screen_mode', mode: params.mode, quality: streamQuality, deviceId: devArg });
+        } else if (kind === 'start_screen' || kind === 'resume_screen') {
+            sendToPhone({ action: kind, mode: params.mode, quality: streamQuality, deviceId: devArg });
+        } else if (kind === 'pause_screen' || kind === 'stop_screen') {
+            sendToPhone({ action: kind, channel: 'screen', deviceId: devArg });
+        } else if (kind === 'start_camera') {
+            sendToPhone({ action: 'start_camera', front: params.front, target: params.target, deviceId: devArg });
+        } else if (kind === 'stop_camera') {
+            sendToPhone({ action: 'stop_camera', channel: 'camera', deviceId: devArg });
+        }
+        return;
+    }
+
+    // Backward compatibility for existing installed v1 APKs (no split-channel handlers yet)
+    if (kind === 'set_screen_mode') {
+        sendToPhone({ type: 'set_mode', mode: params.mode, quality: streamQuality, deviceId: devArg });
+    } else if (kind === 'start_screen' || kind === 'resume_screen') {
+        sendToPhone({ type: 'set_mode', mode: params.mode, quality: streamQuality, deviceId: devArg });
+        setTimeout(() => {
+            sendToPhone({ action: 'resume_stream', deviceId: devArg });
+        }, 40);
+    } else if (kind === 'pause_screen' || kind === 'stop_screen') {
+        if (!st.cameraActive && countBrowserSubscribers('camera', devId) === 0) {
+            sendToPhone({ action: kind === 'stop_screen' ? 'stop_stream' : 'pause_stream', deviceId: devArg });
+        }
+    } else if (kind === 'start_camera') {
+        sendToPhone({ type: 'set_mode', mode: 'camera', front: params.front, deviceId: devArg });
+        setTimeout(() => {
+            sendToPhone({ action: 'resume_stream', deviceId: devArg });
+        }, 40);
+    } else if (kind === 'stop_camera') {
+        sendToPhone({ action: 'stop_stream', deviceId: devArg });
+        if (!st.screenPaused && countBrowserSubscribers('screen', devId) > 0) {
+            const restoreMode = st.screenMode && st.screenMode !== 'idle' ? st.screenMode : 'silent';
+            st.lastRequestedChannel = 'screen';
+            setTimeout(() => {
+                sendToPhone({ type: 'set_mode', mode: restoreMode, quality: streamQuality, deviceId: devArg });
+                setTimeout(() => {
+                    sendToPhone({ action: 'resume_stream', deviceId: devArg });
+                }, 40);
+            }, 60);
+        }
+    }
+}
+
+function wrapTaggedStreamPacket(channel, rawJpegBuffer) {
+    const payload = Buffer.isBuffer(rawJpegBuffer) ? rawJpegBuffer : Buffer.from(rawJpegBuffer);
+    const out = Buffer.allocUnsafe(4 + payload.length);
+    out[0] = STREAM_MAGIC_0;
+    out[1] = STREAM_MAGIC_1;
+    out[2] = STREAM_MAGIC_2;
+    out[3] = channel === 'camera' ? STREAM_CH_CAMERA : STREAM_CH_SCREEN;
+    payload.copy(out, 4);
+    return out;
+}
+
+function parseIncomingPhoneBinary(rawData, sourceDevId) {
+    const buf = Buffer.isBuffer(rawData) ? rawData : Buffer.from(rawData);
+    if (buf.length >= 4 && buf[0] === STREAM_MAGIC_0 && buf[1] === STREAM_MAGIC_1 && buf[2] === STREAM_MAGIC_2) {
+        if (sourceDevId) {
+            getPhoneStreamState(sourceDevId).supportsSplitChannels = true;
+        }
+        const ch = buf[3] === STREAM_CH_CAMERA ? 'camera' : 'screen';
+        return {
+            channel: ch,
+            jpegPayload: buf.subarray(4),
+            taggedPacket: buf
+        };
+    }
+
+    // Legacy untagged APK fallback (raw JPEG starts with 0xFF 0xD8): route by phone state
+    const st = getPhoneStreamState(sourceDevId);
+    let channel = st.lastRequestedChannel || 'screen';
+    if (st.cameraActive && (st.screenPaused || st.screenMode === 'idle' || st.screenMode === 'skeleton')) {
+        channel = 'camera';
+    } else if (!st.cameraActive && !st.screenPaused && (st.screenMode === 'silent' || st.screenMode === 'video')) {
+        channel = 'screen';
+    }
+    return {
+        channel,
+        jpegPayload: buf,
+        taggedPacket: wrapTaggedStreamPacket(channel, buf)
+    };
+}
+
+function broadcastBinaryToChannel(channel, sourceDevId, taggedPacket) {
+    const defaultDevId = getRoutingDefaultDeviceId();
+    wssBrowser.clients.forEach((client) => {
+        if (client.readyState !== WebSocket.OPEN || client.bufferedAmount !== 0) return;
+        if (client.streamChannel !== channel) return;
+        const clientTargetDevId = client.subscribedDeviceId || defaultDevId;
+        if (sourceDevId && clientTargetDevId && clientTargetDevId !== sourceDevId) return;
+        client.send(taggedPacket, { binary: true });
+    });
+}
+
+function handleIncomingPhoneBinary(sourceDevId, rawData) {
+    const { channel, jpegPayload, taggedPacket } = parseIncomingPhoneBinary(rawData, sourceDevId);
+    if (channel === 'screen') {
+        if (activeMkvWriter && (!activeMkvWriterDeviceId || !sourceDevId || activeMkvWriterDeviceId === sourceDevId)) {
+            try {
+                activeMkvWriter.addFrame(jpegPayload);
+            } catch (recErr) {
+                console.error('[Recording] Frame append error:', recErr.message);
+            }
+        }
+    } else if (channel === 'camera') {
+        if (activeCameraMkvWriter && (!activeCameraMkvWriterDeviceId || !sourceDevId || activeCameraMkvWriterDeviceId === sourceDevId)) {
+            try {
+                activeCameraMkvWriter.addFrame(jpegPayload);
+            } catch (camErr) {
+                console.error('[Camera Recording] Frame append error:', camErr.message);
+            }
+        }
+    }
+    broadcastBinaryToChannel(channel, sourceDevId, taggedPacket);
+}
+
+const channelIdleStopTimers = new Map();
+
+function countBrowserSubscribers(channel, targetDeviceId) {
+    const defaultDevId = getRoutingDefaultDeviceId();
+    let count = 0;
+    wssBrowser.clients.forEach((client) => {
+        if (client.readyState !== WebSocket.OPEN) return;
+        if (client.streamChannel !== channel) return;
+        const clientDevId = client.subscribedDeviceId || defaultDevId;
+        if (!targetDeviceId || !clientDevId || clientDevId === targetDeviceId) {
+            count++;
+        }
+    });
+    return count;
+}
+
+function scheduleChannelIdleCheck(channel, targetDeviceId, delayMs = 2500) {
+    if (!channel || channel === 'none') return;
+    const devKey = targetDeviceId || getRoutingDefaultDeviceId() || '__default__';
+    const timerKey = `${channel}:${devKey}`;
+    if (channelIdleStopTimers.has(timerKey)) {
+        clearTimeout(channelIdleStopTimers.get(timerKey));
+    }
+    const timer = setTimeout(() => {
+        channelIdleStopTimers.delete(timerKey);
+        const remaining = countBrowserSubscribers(channel, targetDeviceId || getRoutingDefaultDeviceId());
+        if (remaining > 0) return;
+        const effectiveDevId = targetDeviceId || getRoutingDefaultDeviceId();
+        if (channel === 'screen') {
+            if (activeMkvWriter && (!activeMkvWriterDeviceId || !effectiveDevId || activeMkvWriterDeviceId === effectiveDevId)) {
+                return;
+            }
+            const st = getPhoneStreamState(effectiveDevId);
+            st.screenPaused = true;
+            console.log(`[PC] No remaining screen viewers for ${effectiveDevId || 'active phone'}. Stopping screen capture.`);
+            dispatchPhoneStreamCommand(effectiveDevId, 'stop_screen');
+        } else if (channel === 'camera') {
+            if (activeCameraMkvWriter && (!activeCameraMkvWriterDeviceId || !effectiveDevId || activeCameraMkvWriterDeviceId === effectiveDevId)) {
+                return;
+            }
+            const st = getPhoneStreamState(effectiveDevId);
+            st.cameraActive = false;
+            console.log(`[PC] No remaining camera viewers for ${effectiveDevId || 'active phone'}. Stopping camera sensor.`);
+            dispatchPhoneStreamCommand(effectiveDevId, 'stop_camera');
+        }
+    }, delayMs);
+    channelIdleStopTimers.set(timerKey, timer);
+}
 let streamQuality = { fps: 30, bitrateKbps: 2000, idleThrottling: true };
 let currentSkeletonTree = null;
 let lastSkeletonErrorMsg = '';
 let lastSkeletonErrorLogTime = 0;
 let smsHistoryCache = [];
 let contactsCache = [];
+const deviceContacts = new Map(); // deviceId -> Array<{ name, number }>
+const pendingContactSyncBuffers = new Map(); // syncKey -> { deviceId, chunks, totalChunks, totalCount, createdAt }
+
+function getDeviceContacts(deviceId) {
+    if (!deviceId) return [];
+    return deviceContacts.get(deviceId) || [];
+}
 let phoneScreenWidth = 1080;
 let phoneScreenHeight = 2400;
 let isPhoneRinging = false;
@@ -666,7 +1236,7 @@ function buildPairingQrPayload(includeSecrets = true) {
         v: 1,
         url: url || '',
         pin: includeSecrets ? phoneConfig.pairingPin : '',
-        pcName: phoneConfig.controllerTitle || os.hostname(),
+        pcName: os.hostname(),
         mode: phoneConfig.networkMode || 'cloudflare_quick'
     };
     if (signalHost) payload.signalHost = signalHost;
@@ -734,6 +1304,7 @@ function getFallbackDeviceId() {
 let signalPollTimer = null;
 let tunnelHeartbeatTimer = null;
 let wsKeepaliveTimer = null;
+let fleetRttMonitorTimer = null;
 let isPollInProgress = false;
 
 function publishToFirebase(packet) {
@@ -815,7 +1386,7 @@ function publishTunnelToBroker(force = false) {
         url: effectiveUrl,
         pairingPin: phoneConfig.pairingPin,
         deviceToken: phoneConfig.deviceToken,
-        pcName: phoneConfig.controllerTitle || os.hostname(),
+        pcName: os.hostname(),
         fps: 30,
         updatedAt: now,
         probeNonce: now // Dynamic wake nonce to trigger immediate background sentinel wakeup
@@ -831,9 +1402,123 @@ function publishTunnelToBroker(force = false) {
 // =====================================================
 let activeProbeTimer = null;
 let activeProbeCount = 0;
+let activeProbeTargetId = null;
 const MAX_PROBES = 12;
 let lastPhoneRttMs = -1;
 let udpBeaconSocket = null;
+const RTT_SAMPLE_WINDOW = 5;
+
+function isValidRttMs(val) {
+    return typeof val === 'number' && Number.isFinite(val) && val > 0;
+}
+
+function getTargetDeviceId(wsOrId) {
+    if (!wsOrId) return activePhoneWs ? activePhoneWs.deviceId : null;
+    if (typeof wsOrId === 'string') return wsOrId;
+    return wsOrId.deviceId || null;
+}
+
+function getDeviceRtt(wsOrId) {
+    const devId = getTargetDeviceId(wsOrId);
+    if (!devId) return null;
+    const dev = connectedPhones.get(devId);
+    if (dev && dev.ws && dev.ws.readyState === WebSocket.OPEN && isValidRttMs(dev.rtt)) {
+        return dev.rtt;
+    }
+    return null;
+}
+
+function getDeviceAvgRtt(wsOrId) {
+    const devId = getTargetDeviceId(wsOrId);
+    if (!devId) return null;
+    const dev = connectedPhones.get(devId);
+    if (!dev || !dev.ws || dev.ws.readyState !== WebSocket.OPEN) return null;
+    if (isValidRttMs(dev.avgRtt)) return dev.avgRtt;
+    return isValidRttMs(dev.rtt) ? dev.rtt : null;
+}
+
+function getActivePhoneRtt() {
+    const devId = preferredActiveDeviceId || (activePhoneWs ? activePhoneWs.deviceId : null);
+    return getDeviceRtt(devId);
+}
+
+function getActivePhoneAvgRtt() {
+    const devId = preferredActiveDeviceId || (activePhoneWs ? activePhoneWs.deviceId : null);
+    return getDeviceAvgRtt(devId);
+}
+
+/** Allocate a unique numeric timestamp key for monotonic RTT timing on a socket. */
+function allocateMonotonicPingTs(ws) {
+    if (!ws._pendingPings) ws._pendingPings = new Map();
+    const cutoffNs = process.hrtime.bigint() - 30000000000n;
+    for (const [k, tNs] of ws._pendingPings.entries()) {
+        if (tNs < cutoffNs) ws._pendingPings.delete(k);
+    }
+    while (ws._pendingPings.size >= 20) {
+        const oldestKey = ws._pendingPings.keys().next().value;
+        if (oldestKey === undefined) break;
+        ws._pendingPings.delete(oldestKey);
+    }
+    let ts = Date.now();
+    while (ws._pendingPings.has(ts)) ts++;
+    ws._pendingPings.set(ts, process.hrtime.bigint());
+    return ts;
+}
+
+/** Measure live PC-to-phone round-trip latency over an authenticated socket. */
+function measureDeviceRtt(targetWs, { probe = 0, force = false, minIntervalMs = 1500 } = {}) {
+    if (!targetWs || targetWs.readyState !== WebSocket.OPEN) return false;
+    const now = Date.now();
+    if (!force && probe <= 0 && targetWs._lastPingSentAt && (now - targetWs._lastPingSentAt) < minIntervalMs) {
+        return false;
+    }
+    try {
+        const ts = allocateMonotonicPingTs(targetWs);
+        targetWs._lastPingSentAt = now;
+        if (probe > 0) targetWs._manualProbePending = true;
+        targetWs.send(JSON.stringify({ type: 'ping', timestamp: ts, probe }));
+        return true;
+    } catch (_) {
+        return false;
+    }
+}
+
+function measureAllConnectedDevicesRtt({ maxAgeMs = 5000, force = false } = {}) {
+    const now = Date.now();
+    let count = 0;
+    for (const dev of connectedPhones.values()) {
+        if (!dev || !dev.ws || dev.ws.readyState !== WebSocket.OPEN) continue;
+        const ageMs = dev.lastRttAt ? (now - dev.lastRttAt) : Infinity;
+        if (force || !isValidRttMs(dev.rtt) || ageMs >= maxAgeMs) {
+            if (measureDeviceRtt(dev.ws, { force })) count++;
+        }
+    }
+    return count;
+}
+
+/** Record an authentic measured RTT sample for the responding device only. */
+function recordDeviceRttSample(ws, rttMs) {
+    if (!isValidRttMs(rttMs)) return;
+    const now = Date.now();
+    const devId = ws && ws.deviceId;
+    if (devId && connectedPhones.has(devId)) {
+        const devEntry = connectedPhones.get(devId);
+        devEntry.rtt = rttMs;
+        devEntry.lastRttAt = now;
+        if (!Array.isArray(devEntry.rttSamples)) devEntry.rttSamples = [];
+        devEntry.rttSamples.push(rttMs);
+        if (devEntry.rttSamples.length > RTT_SAMPLE_WINDOW) {
+            devEntry.rttSamples.shift();
+        }
+        const sum = devEntry.rttSamples.reduce((acc, v) => acc + v, 0);
+        devEntry.avgRtt = Math.round(sum / devEntry.rttSamples.length);
+        if (knownDeviceRegistry.has(devId)) {
+            const reg = knownDeviceRegistry.get(devId);
+            reg.rtt = rttMs;
+            reg.avgRtt = devEntry.avgRtt;
+        }
+    }
+}
 
 function initUdpSocket() {
     if (udpBeaconSocket) return;
@@ -916,12 +1601,25 @@ function dispatchLanUdpBeacon(targetDevId = null) {
     } catch (_) {}
 }
 
+function resolveProbeTargetWs(targetDevId) {
+    if (targetDevId && connectedPhones.has(targetDevId)) {
+        const dev = connectedPhones.get(targetDevId);
+        if (dev && dev.ws && dev.ws.readyState === WebSocket.OPEN) return dev.ws;
+    } else if (targetDevId && activePhoneWs && activePhoneWs.deviceId === targetDevId && activePhoneWs.readyState === WebSocket.OPEN) {
+        return activePhoneWs;
+    } else if (!targetDevId && activePhoneWs && activePhoneWs.readyState === WebSocket.OPEN) {
+        return activePhoneWs;
+    }
+    return null;
+}
+
 function triggerOnDemandProbe(targetDevId = null) {
     if (activeProbeTimer) {
         clearInterval(activeProbeTimer);
         activeProbeTimer = null;
     }
     activeProbeCount = 0;
+    activeProbeTargetId = targetDevId || null;
 
     console.log(`[Integ®ate-RP] ⚡ Starting on-demand probe for ${targetDevId || 'fleet'} (Max ${MAX_PROBES} attempts)...`);
     broadcastToBrowsers({
@@ -931,23 +1629,9 @@ function triggerOnDemandProbe(targetDevId = null) {
         maxAttempts: MAX_PROBES
     });
 
-    // Check if target device has an active open WebSocket
-    let targetWs = null;
-    if (targetDevId && connectedPhones.has(targetDevId)) {
-        const dev = connectedPhones.get(targetDevId);
-        if (dev && dev.ws && dev.ws.readyState === WebSocket.OPEN) {
-            targetWs = dev.ws;
-        }
-    } else if (targetDevId && activePhoneWs && activePhoneWs.deviceId === targetDevId && activePhoneWs.readyState === WebSocket.OPEN) {
-        targetWs = activePhoneWs;
-    } else if (!targetDevId && activePhoneWs && activePhoneWs.readyState === WebSocket.OPEN) {
-        targetWs = activePhoneWs;
-    }
-
+    const targetWs = resolveProbeTargetWs(targetDevId);
     if (targetWs) {
-        try {
-            targetWs.send(JSON.stringify({ type: 'ping', timestamp: Date.now(), probe: 1 }));
-        } catch (_) {}
+        measureDeviceRtt(targetWs, { probe: 1, force: true });
     } else {
         publishTunnelToBroker(true);
         dispatchLanUdpBeacon(targetDevId);
@@ -958,6 +1642,7 @@ function triggerOnDemandProbe(targetDevId = null) {
         if (activeProbeCount >= MAX_PROBES) {
             clearInterval(activeProbeTimer);
             activeProbeTimer = null;
+            activeProbeTargetId = null;
             console.log(`[Integ®ate-RP] ⚠️ ${targetDevId || 'Phone'} did not respond after 12 probe attempts. Probing stopped.`);
             const isConnected = !!(activePhoneWs && activePhoneWs.readyState === WebSocket.OPEN);
             broadcastToBrowsers({
@@ -976,22 +1661,9 @@ function triggerOnDemandProbe(targetDevId = null) {
             maxAttempts: MAX_PROBES
         });
 
-        let currentTargetWs = null;
-        if (targetDevId && connectedPhones.has(targetDevId)) {
-            const dev = connectedPhones.get(targetDevId);
-            if (dev && dev.ws && dev.ws.readyState === WebSocket.OPEN) {
-                currentTargetWs = dev.ws;
-            }
-        } else if (targetDevId && activePhoneWs && activePhoneWs.deviceId === targetDevId && activePhoneWs.readyState === WebSocket.OPEN) {
-            currentTargetWs = activePhoneWs;
-        } else if (!targetDevId && activePhoneWs && activePhoneWs.readyState === WebSocket.OPEN) {
-            currentTargetWs = activePhoneWs;
-        }
-
+        const currentTargetWs = resolveProbeTargetWs(targetDevId);
         if (currentTargetWs) {
-            try {
-                currentTargetWs.send(JSON.stringify({ type: 'ping', timestamp: Date.now(), probe: activeProbeCount + 1 }));
-            } catch (_) {}
+            measureDeviceRtt(currentTargetWs, { probe: activeProbeCount + 1, force: true });
         } else {
             // LAN fast-path beaconing without flooding Firebase TLS endpoints
             dispatchLanUdpBeacon(targetDevId);
@@ -1014,6 +1686,7 @@ function stopUdpBeacon() {
         clearInterval(activeProbeTimer);
         activeProbeTimer = null;
     }
+    activeProbeTargetId = null;
     if (udpBeaconSocket) {
         try { udpBeaconSocket.close(); } catch (_) {}
         udpBeaconSocket = null;
@@ -1102,10 +1775,13 @@ function handleSignalMessage(msg) {
             activePhoneWs = null;
         }
         connectionState = 'DISCONNECTED';
+        lastPhoneRttMs = -1;
         stopPcScreenStreaming(true);
         broadcastToBrowsers({
             type: 'status_change',
             state: connectionState,
+            rtt: null,
+            avgRtt: null,
             phoneConfig
         });
         return;
@@ -1135,6 +1811,14 @@ function initSignaling() {
                 } catch (_) {}
             }
         }, 30000);
+    }
+
+    if (!fleetRttMonitorTimer) {
+        fleetRttMonitorTimer = setInterval(() => {
+            if (wssBrowser.clients.size > 0 && connectedPhones.size > 0) {
+                measureAllConnectedDevicesRtt({ maxAgeMs: 8500 });
+            }
+        }, 10000);
     }
 
     const signalHost = getSignalHost();
@@ -1206,7 +1890,7 @@ app.get('/api/pc/wan_info', (req, res) => {
         tunnelUrl: activeTunnelUrl,
         connectUrl,
         pin: canSeeSecret ? phoneConfig.pairingPin : '******',
-        pcName: phoneConfig.controllerTitle || os.hostname(),
+        pcName: os.hostname(),
         connected: connectionState === 'CONNECTED',
         connectUri
     });
@@ -1268,18 +1952,12 @@ app.get(['/api/phone/ping', '/api/ping'], (req, res) => {
 // =====================================================
 // PC-Side Direct MKV Screen Recording Engine
 // =====================================================
-function startServerRecording() {
+function startServerRecording(targetDeviceId = null) {
     if (activeMkvWriter) {
         console.log('[Recording] Recording already active.');
         return;
     }
-    if (currentMode === 'camera') {
-        broadcastToBrowsers({
-            type: 'recording_error',
-            message: 'Screen recording is not available in Camera viewfinder mode.'
-        });
-        return;
-    }
+    const devId = targetDeviceId || getRoutingDefaultDeviceId();
     const width = phoneScreenWidth || 1080;
     const height = phoneScreenHeight || 2400;
     const now = new Date();
@@ -1290,13 +1968,23 @@ function startServerRecording() {
 
     try {
         activeMkvWriter = new MkvWriter(filePath, width, height);
+        activeMkvWriterDeviceId = devId || null;
         recordingStartTime = Date.now();
-        console.log(`[Recording] 🔴 Started PC-side Direct MKV recording to: ${filePath} (${width}x${height}, mode: ${currentMode})`);
+        const st = getPhoneStreamState(devId);
+        const recMode = (st.screenMode && st.screenMode !== 'idle') ? st.screenMode : (currentMode && currentMode !== 'idle' ? currentMode : 'silent');
+        if (devId && (st.screenMode === 'idle' || st.screenPaused)) {
+            st.screenMode = recMode;
+            st.screenPaused = false;
+            st.lastRequestedChannel = 'screen';
+            dispatchPhoneStreamCommand(devId, 'start_screen', { mode: recMode });
+        }
+        console.log(`[Recording] 🔴 Started PC-side Direct MKV screen recording to: ${filePath} (${width}x${height}, device: ${devId || 'default'}, mode: ${st.screenMode || currentMode})`);
 
         broadcastToBrowsers({
             type: 'recording_status',
             isRecording: true,
-            mode: currentMode,
+            mode: st.screenMode || currentMode,
+            deviceId: activeMkvWriterDeviceId,
             filename,
             filePath
         });
@@ -1308,6 +1996,7 @@ function startServerRecording() {
             broadcastToBrowsers({
                 type: 'recording_progress',
                 isRecording: true,
+                deviceId: activeMkvWriterDeviceId,
                 durationSec: stats.durationSec,
                 sizeMb: stats.sizeMb,
                 framesCount: stats.framesCount
@@ -1331,6 +2020,7 @@ function stopServerRecording() {
 
     const writer = activeMkvWriter;
     activeMkvWriter = null;
+    activeMkvWriterDeviceId = null;
 
     writer.finalize().then((stats) => {
         lastRecordedFileStats = stats;
@@ -1440,11 +2130,12 @@ function stopServerMicRecording() {
 // =====================================================
 // PC-Side Direct MKV Camera Video Recording Engine
 // =====================================================
-function startServerCameraRecording(reqWidth, reqHeight) {
+function startServerCameraRecording(reqWidth, reqHeight, targetDeviceId = null) {
     if (activeCameraMkvWriter) {
         console.log('[Camera Recording] Recording already active.');
         return;
     }
+    const devId = targetDeviceId || getRoutingDefaultDeviceId();
     const width = parseInt(reqWidth, 10) || lastKnownCameraWidth || 1280;
     const height = parseInt(reqHeight, 10) || lastKnownCameraHeight || 720;
     const now = new Date();
@@ -1455,19 +2146,22 @@ function startServerCameraRecording(reqWidth, reqHeight) {
 
     try {
         activeCameraMkvWriter = new MkvWriter(filePath, width, height);
+        activeCameraMkvWriterDeviceId = devId || null;
         cameraRecordingStartTime = Date.now();
         console.log(`[Camera Recording] 🔴 Started PC-side Direct MKV camera recording to: ${filePath} (${width}x${height})`);
 
-        // Automatically ensure camera stream is active if not already
-        if (currentMode !== 'camera') {
-            currentMode = 'camera';
-            sendToPhone({ type: 'set_mode', mode: 'camera' });
-            broadcastToBrowsers({ type: 'mode_changed', mode: 'camera' });
+        // Automatically ensure camera stream is active without altering screen streaming state
+        const st = getPhoneStreamState(devId);
+        if (!st.cameraActive) {
+            st.cameraActive = true;
+            st.lastRequestedChannel = 'camera';
+            dispatchPhoneStreamCommand(devId, 'start_camera');
         }
 
         broadcastToBrowsers({
             type: 'camera_recording_status',
             isRecording: true,
+            deviceId: activeCameraMkvWriterDeviceId,
             filename,
             filePath,
             width,
@@ -1505,6 +2199,7 @@ function stopServerCameraRecording() {
 
     const writer = activeCameraMkvWriter;
     activeCameraMkvWriter = null;
+    activeCameraMkvWriterDeviceId = null;
 
     writer.finalize().then((stats) => {
         lastCameraRecordingStats = stats;
@@ -1528,14 +2223,34 @@ function stopServerCameraRecording() {
     });
 }
 
+function openLocalTargetInOs(targetPath, selectFile = false) {
+    const resolved = path.resolve(targetPath);
+    if (process.platform === 'win32') {
+        const sanitized = resolved.replace(/"/g, '');
+        if (selectFile) {
+            child_process.exec(`explorer.exe /select,"${sanitized}"`);
+        } else {
+            child_process.exec(`explorer.exe "${sanitized}"`);
+        }
+    } else if (process.platform === 'darwin') {
+        const args = selectFile ? ['-R', resolved] : [resolved];
+        child_process.spawn('open', args, { detached: true, stdio: 'ignore' }).unref();
+    } else {
+        const folderToOpen = (selectFile && fs.existsSync(resolved) && fs.statSync(resolved).isFile())
+            ? path.dirname(resolved)
+            : resolved;
+        child_process.spawn('xdg-open', [folderToOpen], { detached: true, stdio: 'ignore' }).unref();
+    }
+}
+
 // REST Endpoints for Recordings Management
-app.post('/api/recordings/open', (req, res) => {
+app.post('/api/recordings/open', requireTrustedBrowser, (req, res) => {
     const targetFile = (req.body && req.body.filePath) || (lastRecordedFileStats && lastRecordedFileStats.filePath);
     try {
         if (targetFile && fs.existsSync(targetFile)) {
-            child_process.exec(`explorer.exe /select,"${path.resolve(targetFile)}"`);
+            openLocalTargetInOs(targetFile, true);
         } else {
-            child_process.exec(`explorer.exe "${path.resolve(recordingsDir)}"`);
+            openLocalTargetInOs(recordingsDir, false);
         }
         res.json({ success: true });
     } catch (err) {
@@ -1544,7 +2259,7 @@ app.post('/api/recordings/open', (req, res) => {
     }
 });
 
-app.get('/api/recordings/download/:filename', (req, res) => {
+app.get('/api/recordings/download/:filename', requireTrustedBrowser, (req, res) => {
     const filename = path.basename(req.params.filename);
     const targetPath = path.join(recordingsDir, filename);
     if (fs.existsSync(targetPath)) {
@@ -1555,7 +2270,7 @@ app.get('/api/recordings/download/:filename', (req, res) => {
 });
 
 // Hub Transfers and Local Recordings API
-app.get('/api/hub/items', (req, res) => {
+app.get('/api/hub/items', requireTrustedBrowser, (req, res) => {
     try {
         const recordings = [];
         if (fs.existsSync(recordingsDir)) {
@@ -1609,7 +2324,7 @@ app.get('/api/hub/items', (req, res) => {
     }
 });
 
-app.post('/api/hub/cancel-download', (req, res) => {
+app.post('/api/hub/cancel-download', requireTrustedBrowser, (req, res) => {
     const downloadId = req.body?.downloadId;
     if (downloadId && activePhoneFileDownloads.has(downloadId)) {
         const dl = activePhoneFileDownloads.get(downloadId);
@@ -1630,7 +2345,7 @@ app.post('/api/hub/cancel-download', (req, res) => {
     res.status(404).json({ error: 'Download not found or already completed' });
 });
 
-app.post('/api/hub/cancel-recording', (req, res) => {
+app.post('/api/hub/cancel-recording', requireTrustedBrowser, (req, res) => {
     let stopped = false;
     if (activeMkvWriter) {
         stopServerRecording();
@@ -1647,7 +2362,7 @@ app.post('/api/hub/cancel-recording', (req, res) => {
     res.json({ success: true, stopped });
 });
 
-app.delete('/api/hub/recordings/:filename', (req, res) => {
+app.delete('/api/hub/recordings/:filename', requireTrustedBrowser, (req, res) => {
     const filename = path.basename(req.params.filename);
     const target = path.join(recordingsDir, filename);
     try {
@@ -1661,7 +2376,7 @@ app.delete('/api/hub/recordings/:filename', (req, res) => {
     }
 });
 
-app.delete('/api/hub/downloads/:id', (req, res) => {
+app.delete('/api/hub/downloads/:id', requireTrustedBrowser, (req, res) => {
     const id = req.params.id;
     downloadsHistory = downloadsHistory.filter(d => d.id !== id);
     saveDownloadsHistory();
@@ -1672,6 +2387,11 @@ app.delete('/api/hub/downloads/:id', (req, res) => {
 server.on('upgrade', (request, socket, head) => {
     const pathname = new URL(request.url, `http://${request.headers.host}`).pathname;
     if (pathname === '/ws-browser') {
+        if (!isBrowserTrusted(request)) {
+            socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+            socket.destroy();
+            return;
+        }
         wssBrowser.handleUpgrade(request, socket, head, (ws) => {
             wssBrowser.emit('connection', ws, request);
         });
@@ -1708,23 +2428,11 @@ wssPhone.on('connection', (ws, request) => {
 
     ws.on('message', (data, isBinary) => {
         if (isBinary) {
-            // Forward frames from the active phone socket (or when single phone is connected)
-            if (!activePhoneWs || ws === activePhoneWs) {
-                if (activeMkvWriter) {
-                    try {
-                        activeMkvWriter.addFrame(data);
-                    } catch (recErr) {
-                        console.error('[Recording] Frame append error:', recErr.message);
-                    }
-                }
-                if (activeCameraMkvWriter) {
-                    try {
-                        activeCameraMkvWriter.addFrame(data);
-                    } catch (camErr) {
-                        console.error('[Camera Recording] Frame append error:', camErr.message);
-                    }
-                }
-                broadcastBinaryToBrowsers(data);
+            if (!ws.isAuthenticated || ws._isAuxiliaryTrackingSocket) return;
+            const devId = ws.deviceId;
+            const isActiveDeviceSocket = devId && connectedPhones.get(devId)?.ws === ws;
+            if (isActiveDeviceSocket || !activePhoneWs || ws === activePhoneWs) {
+                handleIncomingPhoneBinary(devId || getRoutingDefaultDeviceId(), data);
             }
             return;
         }
@@ -1764,9 +2472,10 @@ wssPhone.on('connection', (ws, request) => {
                 const token = (msg.deviceToken || msg.token || '').toString().trim();
                 const expectedPin = phoneConfig.pairingPin.replace(/\D/g, '');
                 const expectedToken = (phoneConfig.deviceToken || '').trim();
+                const legacyToken = (phoneConfig.token || '').trim();
 
                 const isPinValid = (pin && pin === expectedPin);
-                const isTokenValid = (token && expectedToken && token === expectedToken);
+                const isTokenValid = (token && ((expectedToken && token === expectedToken) || (legacyToken && token === legacyToken)));
 
                 if (isPinValid || isTokenValid) {
                     ws.isAuthenticated = true;
@@ -1794,19 +2503,72 @@ wssPhone.on('connection', (ws, request) => {
                         clearInterval(activeProbeTimer);
                         activeProbeTimer = null;
                         activeProbeCount = 0;
+                        activeProbeTargetId = null;
                     }
 
                     // Multi-Device Fleet Registry: canonical ID backed by complete phone identity
                     const deviceId = candidateDeviceId;
+                    const existingReg = knownDeviceRegistry.get(deviceId);
+                    if (!incomingIdentity.packageName && existingReg && existingReg.identity && existingReg.identity.packageName) {
+                        incomingIdentity.packageName = existingReg.identity.packageName;
+                    }
+                    const savedCustomName = (existingReg && typeof existingReg.customName === 'string' && existingReg.customName.trim())
+                        ? existingReg.customName.trim()
+                        : null;
                     ws.deviceId = deviceId;
-                    ws.deviceName = incomingIdentity.deviceName || msg.deviceName || 'Android Device';
+                    ws.deviceName = savedCustomName || incomingIdentity.deviceName || msg.deviceName || 'Android Device';
                     ws.deviceModel = incomingIdentity.model || msg.model || ws.deviceName || 'Android';
                     ws.deviceIp = ws.isLan ? ws.cleanIp : (msg.lanIp || ws.cleanIp || 'Cloudflare WAN');
 
-                    // If reconnecting with same deviceId, close older socket for that specific device
+                    // Multi-app conflict guard on same physical phone:
+                    // If the incoming app brings the external tracking media bridge (Project T), attach it as
+                    // an auxiliary tracking socket on the existing device entry instead of 4003 blocking it.
                     if (connectedPhones.has(deviceId)) {
                         const existing = connectedPhones.get(deviceId);
+                        const existingUuid = existing?.identity?.installUuid || '';
+                        const incomingUuid = incomingIdentity?.installUuid || '';
                         if (existing && existing.ws && existing.ws !== ws) {
+                            if (existing.ws.readyState === WebSocket.OPEN && existingUuid && incomingUuid && existingUuid !== incomingUuid) {
+                                if (incomingIdentity.hasTrackingMedia) {
+                                    if (existing.trackingWs && existing.trackingWs !== ws && existing.trackingWs.readyState === WebSocket.OPEN) {
+                                        try { existing.trackingWs.close(1000, 'Replaced by newer tracking bridge session'); } catch (_) {}
+                                    }
+                                    ws.isAuthenticated = true;
+                                    ws._isAuxiliaryTrackingSocket = true;
+                                    ws._removedOrBlocked = false;
+                                    ws.identity = incomingIdentity;
+                                    existing.trackingWs = ws;
+                                    console.log(`[Fleet] 📸 Attached Auxiliary Tracking Bridge (${incomingIdentity.packageName || incomingUuid.slice(0, 8)}) onto ${deviceId}`);
+                                    try {
+                                        ws.send(JSON.stringify({
+                                            type: 'pair_response',
+                                            success: true,
+                                            auxiliaryRole: 'tracking_bridge',
+                                            deviceToken: phoneConfig.deviceToken,
+                                            pcName: os.hostname(),
+                                            fps: 30
+                                        }));
+                                        ws.send(JSON.stringify({ action: 'get_tracking_sessions' }));
+                                        ws.send(JSON.stringify({ action: 'get_tracked_apps' }));
+                                    } catch (_) {}
+                                    return;
+                                }
+                                console.warn(`[Fleet] ⚠️ Duplicate app instance paused for ${deviceId} (active=${existingUuid.slice(0, 8)}, challenger=${incomingUuid.slice(0, 8)}). Holding 4003 standby cooldown.`);
+                                clearTimeout(authTimeout);
+                                ws.isAuthenticated = false;
+                                ws._removedOrBlocked = true;
+                                try {
+                                    ws.send(JSON.stringify({
+                                        type: 'pair_response',
+                                        success: false,
+                                        blocked: true,
+                                        blockedNonce: Date.now(),
+                                        message: 'Another Integ®ate-RP instance on this device is already active.'
+                                    }));
+                                } catch (_) {}
+                                try { ws.close(4003, 'Duplicate app instance standby'); } catch (_) {}
+                                return;
+                            }
                             try { existing.ws.close(1000, 'Replaced by reconnecting session'); } catch (_) {}
                         }
                     }
@@ -1815,12 +2577,17 @@ wssPhone.on('connection', (ws, request) => {
                         id: deviceId,
                         ws: ws,
                         name: ws.deviceName,
+                        customName: savedCustomName || undefined,
                         model: ws.deviceModel,
                         ip: ws.deviceIp,
                         isLan: ws.isLan,
-                        rtt: lastPhoneRttMs > 0 ? lastPhoneRttMs : 15,
+                        rtt: null,
+                        avgRtt: null,
+                        rttSamples: [],
+                        lastRttAt: 0,
                         identity: incomingIdentity,
                         telemetry: telemetryCache || {},
+                        lastSeen: Date.now(),
                         connectedAt: Date.now()
                     });
 
@@ -1828,19 +2595,26 @@ wssPhone.on('connection', (ws, request) => {
                     knownDeviceRegistry.set(deviceId, {
                         id: deviceId,
                         name: ws.deviceName,
+                        customName: savedCustomName || undefined,
                         model: ws.deviceModel,
                         ip: ws.deviceIp,
                         isLan: ws.isLan,
-                        rtt: lastPhoneRttMs > 0 ? lastPhoneRttMs : 15,
+                        rtt: null,
+                        avgRtt: null,
                         identity: incomingIdentity,
                         telemetry: telemetryCache || {},
                         lastSeen: Date.now()
                     });
                     saveFleetRegistry();
 
+                    // Record whether this phone APK supports v2 split screen/camera channels + tagged binary framing
+                    const st = getPhoneStreamState(deviceId);
+                    st.supportsSplitChannels = !!(msg.supportsSplitChannels || (Number(msg.protocolVersion) >= 2));
+
                     // Set as activePhoneWs if none exists or if it was the active device
                     if (!activePhoneWs || activePhoneWs.readyState !== WebSocket.OPEN || activePhoneWs.deviceId === deviceId) {
                         activePhoneWs = ws;
+                        lastPhoneRttMs = getDeviceRtt(ws) ?? -1;
                     }
                     connectionState = 'CONNECTED';
 
@@ -1849,14 +2623,15 @@ wssPhone.on('connection', (ws, request) => {
                     broadcastToBrowsers({
                         type: 'status_change',
                         state: 'CONNECTED',
-                        rtt: lastPhoneRttMs > 0 ? lastPhoneRttMs : 15,
+                        rtt: getActivePhoneRtt(),
+                        avgRtt: getActivePhoneAvgRtt(),
                         phoneConfig: { ...getSafePhoneConfig(), ip: ws.isLan ? ws.cleanIp : (phoneConfig.lanIp || getEffectiveConnectUrl() || 'WAN Tunnel'), isTunnel: !ws.isLan }
                     });
                     ws.send(JSON.stringify({
                         type: 'pair_response',
                         success: true,
                         deviceToken: phoneConfig.deviceToken,
-                        pcName: phoneConfig.controllerTitle || os.hostname(),
+                        pcName: os.hostname(),
                         fps: 30
                     }));
 
@@ -1868,6 +2643,23 @@ wssPhone.on('connection', (ws, request) => {
                             hasBattery: batteryInfoCache.hasBattery
                         }));
                     } catch (_) {}
+
+                    try {
+                        ws.send(JSON.stringify({ action: 'get_contacts' }));
+                        ws.send(JSON.stringify({ action: 'get_macros' }));
+                        if (!incomingIdentity.packageName) {
+                            ws.send(JSON.stringify({ action: 'get_app_text_files' }));
+                        }
+                    } catch (_) {}
+
+                    // Measure authentic live round-trip latency immediately on connect
+                    measureDeviceRtt(ws, { force: true });
+                    if (incomingIdentity && incomingIdentity.hasTrackingMedia) {
+                        try {
+                            ws.send(JSON.stringify({ action: 'get_tracking_sessions' }));
+                            ws.send(JSON.stringify({ action: 'get_tracked_apps' }));
+                        } catch (_) {}
+                    }
                 } else {
                     console.warn(`[Security] ⚠️ Authentication failed from Phone. Invalid PIN or token.`);
                     ws.send(JSON.stringify({
@@ -1896,37 +2688,62 @@ wssPhone.on('connection', (ws, request) => {
 
             if (msg.action === 'pong' || msg.type === 'pong') {
                 const now = Date.now();
-                const sentTime = msg.timestamp ? parseInt(msg.timestamp, 10) : now;
-                const rtt = Math.max(1, now - sentTime);
-                lastPhoneRttMs = rtt;
-
-                if (ws.deviceId && connectedPhones.has(ws.deviceId)) {
-                    const devEntry = connectedPhones.get(ws.deviceId);
-                    devEntry.rtt = rtt;
-                    if (knownDeviceRegistry.has(ws.deviceId)) {
-                        knownDeviceRegistry.get(ws.deviceId).rtt = rtt;
-                    }
+                const hasTs = msg.timestamp !== undefined && msg.timestamp !== null && msg.timestamp !== '';
+                const sentTime = hasTs ? Number(msg.timestamp) : NaN;
+                let rtt = null;
+                if (ws._pendingPings && Number.isFinite(sentTime) && ws._pendingPings.has(sentTime)) {
+                    const startNs = ws._pendingPings.get(sentTime);
+                    ws._pendingPings.delete(sentTime);
+                    rtt = Math.max(1, Math.round(Number(process.hrtime.bigint() - startNs) / 1e6));
+                } else if (Number.isFinite(sentTime) && sentTime > 0 && now >= sentTime && (now - sentTime) < 60000) {
+                    rtt = Math.max(1, Math.round(now - sentTime));
                 }
 
-                if (activeProbeTimer) {
+                if (!isValidRttMs(rtt)) {
+                    return;
+                }
+                if (ws._isAuxiliaryTrackingSocket) {
+                    return;
+                }
+
+                recordDeviceRttSample(ws, rtt);
+
+                const isActiveTarget = (ws === activePhoneWs)
+                    || (preferredActiveDeviceId ? preferredActiveDeviceId === ws.deviceId : (!activePhoneWs || activePhoneWs.deviceId === ws.deviceId));
+                const devAvgRtt = getDeviceAvgRtt(ws) || rtt;
+                const matchesProbeTarget = !activeProbeTargetId || activeProbeTargetId === ws.deviceId;
+                const wasManualOrWakeProbe = !!(ws._manualProbePending || (activeProbeTimer && matchesProbeTarget));
+                ws._manualProbePending = false;
+
+                if (activeProbeTimer && matchesProbeTarget) {
                     clearInterval(activeProbeTimer);
                     activeProbeTimer = null;
                     activeProbeCount = 0;
+                    activeProbeTargetId = null;
                 }
-                connectionState = 'CONNECTED';
-                console.log(`[Integ®ate-RP] ✅ Phone responded to probe with PONG (RTT: ${rtt}ms)! Probing finished.`);
+
+                if (wasManualOrWakeProbe) {
+                    console.log(`[Integ®ate-RP] ✅ Phone responded to probe with PONG (RTT: ${rtt}ms${ws.deviceId ? ', ' + ws.deviceId : ''})!`);
+                }
+
                 broadcastFleetUpdate();
-                broadcastToBrowsers({
-                    type: 'status_change',
-                    state: 'CONNECTED',
-                    rtt,
-                    phoneConfig: { ...getSafePhoneConfig(), ip: ws.isLan ? ws.cleanIp : (phoneConfig.lanIp || getEffectiveConnectUrl() || 'WAN Tunnel'), isTunnel: !ws.isLan }
-                });
+
+                if (isActiveTarget) {
+                    lastPhoneRttMs = rtt;
+                    connectionState = 'CONNECTED';
+                    broadcastToBrowsers({
+                        type: 'status_change',
+                        state: 'CONNECTED',
+                        rtt,
+                        avgRtt: devAvgRtt,
+                        phoneConfig: { ...getSafePhoneConfig(), ip: ws.isLan ? ws.cleanIp : (phoneConfig.lanIp || getEffectiveConnectUrl() || 'WAN Tunnel'), isTunnel: !ws.isLan }
+                    });
+                }
                 return;
             }
 
             // Self-healing: If an authenticated phone socket is communicating, guarantee presence in connectedPhones and activePhoneWs
-            if (ws.deviceId && ws.readyState === WebSocket.OPEN) {
+            if (!ws._isAuxiliaryTrackingSocket && ws.deviceId && ws.readyState === WebSocket.OPEN) {
                 const currentEntry = connectedPhones.get(ws.deviceId);
                 if (!currentEntry || currentEntry.ws !== ws) {
                     connectedPhones.set(ws.deviceId, {
@@ -1936,21 +2753,27 @@ wssPhone.on('connection', (ws, request) => {
                         model: ws.deviceModel || 'Android',
                         ip: ws.deviceIp || (ws.isLan ? ws.cleanIp : 'Cloudflare WAN'),
                         isLan: !!ws.isLan,
-                        rtt: lastPhoneRttMs > 0 ? lastPhoneRttMs : 15,
+                        rtt: null,
+                        avgRtt: null,
+                        rttSamples: [],
+                        lastRttAt: 0,
                         telemetry: telemetryCache || {},
                         connectedAt: Date.now()
                     });
                     if (!activePhoneWs || activePhoneWs.readyState !== WebSocket.OPEN) {
                         activePhoneWs = ws;
                         connectionState = 'CONNECTED';
+                        lastPhoneRttMs = getDeviceRtt(ws) ?? -1;
                     }
                     broadcastFleetUpdate();
                     broadcastToBrowsers({
                         type: 'status_change',
                         state: 'CONNECTED',
-                        rtt: lastPhoneRttMs > 0 ? lastPhoneRttMs : 15,
+                        rtt: getActivePhoneRtt(),
+                        avgRtt: getActivePhoneAvgRtt(),
                         phoneConfig: { ...getSafePhoneConfig(), ip: ws.isLan ? ws.cleanIp : (phoneConfig.lanIp || getEffectiveConnectUrl() || 'WAN Tunnel'), isTunnel: !ws.isLan }
                     });
+                    measureDeviceRtt(ws, { force: true });
                 }
             }
 
@@ -1964,9 +2787,30 @@ wssPhone.on('connection', (ws, request) => {
         clearTimeout(authTimeout);
         if (ws._removedOrBlocked) return;
         if (ws.deviceId) {
+            if (ws._isAuxiliaryTrackingSocket) {
+                const entry = connectedPhones.get(ws.deviceId);
+                if (entry && entry.trackingWs === ws) {
+                    entry.trackingWs = null;
+                }
+                console.log(`[Fleet] 📸 Auxiliary tracking bridge disconnected (${ws.deviceId}).`);
+                return;
+            }
             // Guard: Only delete from connectedPhones if the closing socket is the CURRENT active socket for this device!
             if (connectedPhones.get(ws.deviceId)?.ws === ws) {
                 const devEntry = connectedPhones.get(ws.deviceId);
+                if (devEntry && devEntry.trackingWs && devEntry.trackingWs.readyState === WebSocket.OPEN) {
+                    const promoted = devEntry.trackingWs;
+                    devEntry.trackingWs = null;
+                    promoted._isAuxiliaryTrackingSocket = false;
+                    devEntry.ws = promoted;
+                    if (promoted.identity) devEntry.identity = promoted.identity;
+                    if (activePhoneWs === ws) {
+                        activePhoneWs = promoted;
+                    }
+                    console.log(`[Fleet] 📸 Promoted tracking bridge to primary socket for ${ws.deviceId}.`);
+                    try { broadcastFleetUpdate(); } catch (_) {}
+                    return;
+                }
                 if (knownDeviceRegistry.has(ws.deviceId)) {
                     const reg = knownDeviceRegistry.get(ws.deviceId);
                     reg.lastSeen = Date.now();
@@ -1975,6 +2819,22 @@ wssPhone.on('connection', (ws, request) => {
                 }
                 connectedPhones.delete(ws.deviceId);
                 console.log(`[Cloudflare Tunnel] 📱 Disconnected device ${ws.deviceId} removed from active fleet.`);
+                for (const [upId, target] of activeUploadTargets.entries()) {
+                    const targetDevId = (typeof target === 'string') ? target : target?.deviceId;
+                    if (targetDevId === ws.deviceId) {
+                        const fileName = (typeof target === 'object' && target?.fileName) ? target.fileName : 'file';
+                        activeUploadTargets.delete(upId);
+                        console.warn(`[Upload] Aborted ${fileName} (${upId}): ${ws.deviceId} disconnected (${code}).`);
+                        broadcastToBrowsers({
+                            type: 'phone_file_upload_status',
+                            uploadId: upId,
+                            fileName,
+                            deviceId: ws.deviceId,
+                            success: false,
+                            error: `Phone disconnected during transfer (${code})`
+                        });
+                    }
+                }
             } else {
                 console.log(`[Cloudflare Tunnel] 📱 Superseded socket for ${ws.deviceId} closed (${code}). Active connection preserved.`);
             }
@@ -2003,15 +2863,19 @@ wssPhone.on('connection', (ws, request) => {
             if (nextWs) {
                 activePhoneWs = nextWs;
                 connectionState = 'CONNECTED';
+                lastPhoneRttMs = getDeviceRtt(nextWs) ?? -1;
                 console.log(`[Fleet] Active phone seamlessly switched to connected device: ${nextWs.deviceName} (${nextWs.deviceId})`);
                 broadcastToBrowsers({
                     type: 'status_change',
                     state: 'CONNECTED',
+                    rtt: getDeviceRtt(nextWs),
+                    avgRtt: getDeviceAvgRtt(nextWs),
                     phoneConfig: { ...getSafePhoneConfig(), ip: nextWs.deviceIp, isTunnel: !nextWs.isLan }
                 });
             } else {
                 activePhoneWs = null;
                 connectionState = 'DISCONNECTED';
+                lastPhoneRttMs = -1;
                 if (activeMkvWriter) {
                     console.log('[Recording] Phone disconnected, auto-finalizing active recording...');
                     stopServerRecording();
@@ -2028,6 +2892,8 @@ wssPhone.on('connection', (ws, request) => {
                 broadcastToBrowsers({
                     type: 'status_change',
                     state: connectionState,
+                    rtt: null,
+                    avgRtt: null,
                     phoneConfig
                 });
             }
@@ -2051,22 +2917,28 @@ function getFleetList() {
     for (const [id, dev] of connectedPhones.entries()) {
         if (dev.ws && dev.ws.readyState === WebSocket.OPEN) {
             seenIds.add(id);
+            const liveRtt = isValidRttMs(dev.rtt) ? dev.rtt : null;
+            const liveAvgRtt = isValidRttMs(dev.avgRtt) ? dev.avgRtt : liveRtt;
             list.push({
                 id: dev.id,
                 name: dev.name,
                 model: dev.model,
                 ip: dev.ip,
                 isLan: dev.isLan,
-                rtt: dev.rtt || 15,
+                rtt: liveRtt,
+                avgRtt: liveAvgRtt,
                 isOnline: true,
                 isActive: curActiveId ? (curActiveId === dev.id) : (activePhoneWs === dev.ws),
+                deviceAdminActive: !!dev.deviceAdminActive,
                 isLocked: dev.isLocked !== undefined ? dev.isLocked : (dev.telemetry?.isLocked ?? false),
                 isScreenOn: dev.isScreenOn !== undefined ? dev.isScreenOn : (dev.telemetry?.isScreenOn ?? true),
                 activeApp: dev.activeApp || dev.telemetry?.activeApp || (dev.isLocked ? 'Lock Screen' : 'Home Screen'),
                 activePackage: dev.activePackage || dev.telemetry?.activePackage || '',
+                activeAlias: dev.activeAlias || dev.telemetry?.activeAlias || 'app_default',
+                availableAliases: Array.isArray(dev.availableAliases) ? dev.availableAliases : null,
                 identity: dev.identity || null,
                 telemetry: dev.telemetry || {},
-                lastSeen: Date.now()
+                lastSeen: dev.lastSeen || knownDeviceRegistry.get(id)?.lastSeen || Date.now()
             });
         }
     }
@@ -2080,13 +2952,17 @@ function getFleetList() {
                 model: dev.model || 'Android',
                 ip: dev.ip || 'Cloudflare WAN',
                 isLan: !!dev.isLan,
-                rtt: dev.rtt || 0,
+                rtt: null,
+                avgRtt: null,
                 isOnline: false,
                 isActive: Boolean(curActiveId && curActiveId === dev.id),
+                deviceAdminActive: !!dev.deviceAdminActive,
                 isLocked: dev.isLocked !== undefined ? dev.isLocked : (dev.telemetry?.isLocked ?? false),
                 isScreenOn: dev.isScreenOn !== undefined ? dev.isScreenOn : (dev.telemetry?.isScreenOn ?? false),
                 activeApp: dev.activeApp || dev.telemetry?.activeApp || 'Offline',
                 activePackage: dev.activePackage || dev.telemetry?.activePackage || '',
+                activeAlias: dev.activeAlias || dev.telemetry?.activeAlias || 'app_default',
+                availableAliases: Array.isArray(dev.availableAliases) ? dev.availableAliases : null,
                 identity: dev.identity || null,
                 telemetry: dev.telemetry || {},
                 lastSeen: dev.lastSeen || 0
@@ -2120,30 +2996,27 @@ function broadcastToBrowsers(message) {
 
 function broadcastToPhoneRemote(message) {
     const payload = typeof message === 'string' ? message : JSON.stringify(message);
-    if (typeof message === 'object' && message && message.deviceId && connectedPhones.has(message.deviceId)) {
-        const target = connectedPhones.get(message.deviceId);
-        if (target && target.ws && target.ws.readyState === WebSocket.OPEN) {
-            try {
-                target.ws.send(payload);
-                return;
-            } catch (_) {}
+    if (typeof message === 'object' && message && message.deviceId) {
+        if (connectedPhones.has(message.deviceId)) {
+            const target = connectedPhones.get(message.deviceId);
+            if (target && target.ws && target.ws.readyState === WebSocket.OPEN) {
+                try {
+                    target.ws.send(payload);
+                    return true;
+                } catch (_) {
+                    return false;
+                }
+            }
         }
+        return false;
     }
     if (activePhoneWs && activePhoneWs.readyState === WebSocket.OPEN) {
         try {
             activePhoneWs.send(payload);
+            return true;
         } catch (_) {}
     }
-}
-
-function broadcastBinaryToBrowsers(buffer) {
-    wssBrowser.clients.forEach((client) => {
-        if (client.readyState === WebSocket.OPEN) {
-            if (client.bufferedAmount === 0) {
-                client.send(buffer, { binary: true });
-            }
-        }
-    });
+    return false;
 }
 
 // Resilient Phone Daemon Auto-Reconnect Engine
@@ -2172,7 +3045,7 @@ function connectToPhone() {
 
     isExplicitlyDisconnected = false;
     connectionState = 'CONNECTING';
-    broadcastToBrowsers({ type: 'status_change', state: connectionState });
+    broadcastToBrowsers({ type: 'status_change', state: connectionState, rtt: null, avgRtt: null });
     console.log(`[PC] Probing Phone daemon at ws://${cleanPhoneIp}:${phoneConfig.port}/ws...`);
 
     try {
@@ -2184,29 +3057,21 @@ function connectToPhone() {
         phoneSocket.on('open', () => {
             console.log('[PC] Successfully connected to Phone daemon over LAN!');
             connectionState = 'CONNECTED';
-            broadcastToBrowsers({ type: 'status_change', state: connectionState, phoneConfig: getSafePhoneConfig() });
+            broadcastToBrowsers({ type: 'status_change', state: connectionState, rtt: getActivePhoneRtt(), avgRtt: getActivePhoneAvgRtt(), phoneConfig: getSafePhoneConfig() });
 
             // Request initial telemetry and SMS history right away
             requestTelemetry();
             sendToPhone({ action: 'get_sms' });
 
-            // Set initial mode
-            sendToPhone({
-                type: 'set_mode',
-                mode: currentMode,
-                quality: streamQuality
-            });
+            // Restore screen mode cleanly on reconnect without disturbing camera state
+            if (currentMode && currentMode !== 'idle') {
+                dispatchPhoneStreamCommand(getRoutingDefaultDeviceId(), 'set_screen_mode', { mode: currentMode });
+            }
         });
 
         phoneSocket.on('message', (data, isBinary) => {
             if (isBinary) {
-                if (activeMkvWriter) {
-                    try { activeMkvWriter.addFrame(data); } catch (_) {}
-                }
-                if (activeCameraMkvWriter) {
-                    try { activeCameraMkvWriter.addFrame(data); } catch (_) {}
-                }
-                broadcastBinaryToBrowsers(data);
+                handleIncomingPhoneBinary(getRoutingDefaultDeviceId(), data);
                 return;
             }
             try {
@@ -2275,17 +3140,71 @@ function cleanupPhoneConnection() {
 
     if (!activePhoneWs || activePhoneWs.readyState !== WebSocket.OPEN) {
         connectionState = 'DISCONNECTED';
-        broadcastToBrowsers({ type: 'status_change', state: connectionState });
+        lastPhoneRttMs = -1;
+        broadcastToBrowsers({ type: 'status_change', state: connectionState, rtt: null, avgRtt: null });
     }
 }
 
+function isPhoneSocketOpen(deviceId) {
+    if (phoneSocket && phoneSocket.readyState === WebSocket.OPEN) return true;
+    if (deviceId) {
+        const target = connectedPhones.get(deviceId);
+        if (target && target.ws && target.ws.readyState === WebSocket.OPEN) return true;
+        return !!(activePhoneWs && activePhoneWs.deviceId === deviceId && activePhoneWs.readyState === WebSocket.OPEN);
+    }
+    return !!(activePhoneWs && activePhoneWs.readyState === WebSocket.OPEN);
+}
+
+function sendUploadErrorToClient(ws, msg, errorText) {
+    const errPayload = {
+        type: 'phone_file_upload_status',
+        uploadId: msg.uploadId,
+        fileName: msg.fileName || 'file',
+        success: false,
+        error: errorText
+    };
+    if (ws && ws.readyState === WebSocket.OPEN) {
+        try { ws.send(JSON.stringify(errPayload)); return; } catch (_) {}
+    }
+    broadcastToBrowsers(errPayload);
+}
+
 function sendToPhone(message) {
-    if (phoneSocket && phoneSocket.readyState === WebSocket.OPEN) {
+    if (typeof message === 'object' && message && message.deviceId) {
+        if (connectedPhones.has(message.deviceId)) {
+            const target = connectedPhones.get(message.deviceId);
+            if (target && target.ws && target.ws.readyState === WebSocket.OPEN) {
+                target.ws.send(JSON.stringify(message));
+                return true;
+            }
+        }
+    }
+    if (phoneSocket && phoneSocket.readyState === WebSocket.OPEN &&
+        (!message?.deviceId || !phoneSocket.deviceId || phoneSocket.deviceId === message.deviceId)) {
         phoneSocket.send(JSON.stringify(message));
         return true;
     }
-    broadcastToPhoneRemote(message);
-    return true;
+    return broadcastToPhoneRemote(message);
+}
+
+function sendToPhoneTracking(message) {
+    if (typeof message === 'object' && message && message.deviceId) {
+        const entry = connectedPhones.get(message.deviceId);
+        if (entry && entry.trackingWs && entry.trackingWs.readyState === WebSocket.OPEN) {
+            entry.trackingWs.send(JSON.stringify(message));
+            return true;
+        }
+    }
+    return sendToPhone(message);
+}
+
+function isTrackingSocketOpen(deviceId) {
+    const devId = deviceId || getRoutingDefaultDeviceId();
+    if (devId) {
+        const entry = connectedPhones.get(devId);
+        if (entry && entry.trackingWs && entry.trackingWs.readyState === WebSocket.OPEN) return true;
+    }
+    return isPhoneSocketOpen(devId);
 }
 
 function requestTelemetry() {
@@ -2311,11 +3230,29 @@ function handlePhoneMessage(msg, ws) {
 
     const senderDevId = (ws && ws.deviceId) || (activePhoneWs && activePhoneWs.deviceId);
 
+    if (ws && ws._isAuxiliaryTrackingSocket) {
+        const auxAllowed = new Set([
+            'tracking_sessions_list',
+            'tracking_session_deleted',
+            'tracking_image_data',
+            'tracked_apps_list',
+            'app_tracking_updated',
+            'app_history_data',
+            'action_result'
+        ]);
+        if (!auxAllowed.has(msg.type)) {
+            return;
+        }
+    }
+
     switch (msg.type) {
         case 'telemetry':
             telemetryCache = msg.data;
             lastTelemetryTime = Date.now();
             if (senderDevId) {
+                if (msg.supportsSplitChannels || Number(msg.protocolVersion) >= 2) {
+                    getPhoneStreamState(senderDevId).supportsSplitChannels = true;
+                }
                 if (!connectedPhones.has(senderDevId) || connectedPhones.get(senderDevId)?.ws !== ws) {
                     if (ws && ws.readyState === WebSocket.OPEN) {
                         connectedPhones.set(senderDevId, {
@@ -2325,16 +3262,25 @@ function handlePhoneMessage(msg, ws) {
                             model: ws.deviceModel || 'Android',
                             ip: ws.deviceIp || (ws.isLan ? ws.cleanIp : 'Cloudflare WAN'),
                             isLan: !!ws.isLan,
-                            rtt: lastPhoneRttMs > 0 ? lastPhoneRttMs : 15,
+                            rtt: null,
+                            avgRtt: null,
+                            rttSamples: [],
+                            lastRttAt: 0,
                             telemetry: telemetryCache || {},
+                            lastSeen: Date.now(),
                             connectedAt: Date.now()
                         });
+                        measureDeviceRtt(ws, { force: true });
                     }
                 }
                 if (connectedPhones.has(senderDevId)) {
                     connectedPhones.get(senderDevId).telemetry = telemetryCache;
+                    connectedPhones.get(senderDevId).lastSeen = Date.now();
                     if (msg.accessibility !== undefined) {
                         connectedPhones.get(senderDevId).accessibility = msg.accessibility;
+                    }
+                    if (msg.deviceAdminActive !== undefined) {
+                        connectedPhones.get(senderDevId).deviceAdminActive = !!msg.deviceAdminActive;
                     }
                     if (msg.isLocked !== undefined || msg.data?.isLocked !== undefined) {
                         connectedPhones.get(senderDevId).isLocked = msg.isLocked !== undefined ? !!msg.isLocked : !!msg.data?.isLocked;
@@ -2342,17 +3288,26 @@ function handlePhoneMessage(msg, ws) {
                         connectedPhones.get(senderDevId).activeApp = msg.activeApp || msg.data?.activeApp || (connectedPhones.get(senderDevId).isLocked ? 'Lock Screen' : 'Home Screen');
                         connectedPhones.get(senderDevId).activePackage = msg.activePackage || msg.data?.activePackage || '';
                     }
+                    if (msg.activeAlias !== undefined) {
+                        connectedPhones.get(senderDevId).activeAlias = msg.activeAlias;
+                    }
                 }
             }
             if (senderDevId && knownDeviceRegistry.has(senderDevId)) {
                 const reg = knownDeviceRegistry.get(senderDevId);
                 reg.telemetry = telemetryCache;
                 reg.lastSeen = Date.now();
+                if (msg.deviceAdminActive !== undefined) {
+                    reg.deviceAdminActive = !!msg.deviceAdminActive;
+                }
                 if (msg.isLocked !== undefined || msg.data?.isLocked !== undefined) {
                     reg.isLocked = msg.isLocked !== undefined ? !!msg.isLocked : !!msg.data?.isLocked;
                     reg.isScreenOn = msg.isScreenOn !== undefined ? !!msg.isScreenOn : (msg.data?.isScreenOn !== undefined ? !!msg.data.isScreenOn : true);
                     reg.activeApp = msg.activeApp || msg.data?.activeApp || (reg.isLocked ? 'Lock Screen' : 'Home Screen');
                     reg.activePackage = msg.activePackage || msg.data?.activePackage || '';
+                }
+                if (msg.activeAlias !== undefined) {
+                    reg.activeAlias = msg.activeAlias;
                 }
                 saveFleetRegistry();
             }
@@ -2360,10 +3315,13 @@ function handlePhoneMessage(msg, ws) {
                 connectionState = 'CONNECTED';
                 if (ws && ws.readyState === WebSocket.OPEN) {
                     activePhoneWs = ws;
+                    lastPhoneRttMs = getDeviceRtt(ws) ?? -1;
                 }
                 broadcastToBrowsers({
                     type: 'status_change',
                     state: 'CONNECTED',
+                    rtt: getActivePhoneRtt(),
+                    avgRtt: getActivePhoneAvgRtt(),
                     phoneConfig: { ...getSafePhoneConfig(), ip: (ws && ws.isLan) ? ws.cleanIp : (phoneConfig.lanIp || getEffectiveConnectUrl() || 'WAN Tunnel'), isTunnel: !(ws && ws.isLan) }
                 });
             }
@@ -2373,6 +3331,7 @@ function handlePhoneMessage(msg, ws) {
                 deviceId: senderDevId,
                 telemetry: telemetryCache,
                 accessibility: msg.accessibility,
+                deviceAdminActive: msg.deviceAdminActive !== undefined ? !!msg.deviceAdminActive : undefined,
                 isLocked: msg.isLocked !== undefined ? !!msg.isLocked : (msg.data?.isLocked !== undefined ? !!msg.data.isLocked : false),
                 isScreenOn: msg.isScreenOn !== undefined ? !!msg.isScreenOn : (msg.data?.isScreenOn !== undefined ? !!msg.data.isScreenOn : true),
                 activeApp: msg.activeApp || msg.data?.activeApp || 'Home Screen',
@@ -2459,7 +3418,13 @@ function handlePhoneMessage(msg, ws) {
             });
             break;
 
-        case 'incoming_sms':
+        case 'incoming_sms': {
+            const blockedSender = findBlockedNumberEntry(msg.sender);
+            if (blockedSender) {
+                console.log(`[Dialer] Muted incoming SMS alert from blocked number: ${msg.sender}`);
+                smsHistoryCache.unshift({ ...msg, isBlocked: true });
+                break;
+            }
             console.log(`[PC] Incoming SMS from ${msg.sender}: ${msg.body}`);
             smsHistoryCache.unshift(msg);
             broadcastToBrowsers({
@@ -2467,15 +3432,159 @@ function handlePhoneMessage(msg, ws) {
                 sms: msg
             });
             break;
+        }
 
-        case 'contacts_list':
-            contactsCache = msg.contacts || [];
-            console.log(`[PC] Cached ${contactsCache.length} contacts from phone`);
+        case 'blocked_numbers_list': {
+            if (typeof msg.callScreeningActive === 'boolean') {
+                phoneCallScreeningActive = msg.callScreeningActive;
+            }
+            const phoneList = Array.isArray(msg.numbers) ? msg.numbers : [];
+            let dirty = false;
+            let phoneMissingPcRules = false;
+            const phoneKeys = new Set();
+            for (const item of phoneList) {
+                const digits = normalizePhoneDigits(item && (item.digitsKey || item.number));
+                if (!digits) continue;
+                const key = digits.length >= 10 ? digits.slice(-10) : digits;
+                phoneKeys.add(key);
+                const existing = blockedNumbers.get(key);
+                if (existing) {
+                    const nextCount = Math.max(existing.blockedCallsCount || 0, Number(item.blockedCallsCount) || 0);
+                    const nextLast = Math.max(existing.lastBlockedAt || 0, Number(item.lastBlockedAt) || 0);
+                    if (nextCount !== existing.blockedCallsCount || nextLast !== existing.lastBlockedAt) {
+                        existing.blockedCallsCount = nextCount;
+                        existing.lastBlockedAt = nextLast;
+                        dirty = true;
+                    }
+                    if (!existing.label && item.label) {
+                        existing.label = item.label;
+                        dirty = true;
+                    }
+                } else {
+                    blockedNumbers.set(key, {
+                        id: item.id || `blk_${item.blockedAt || Date.now()}`,
+                        number: item.number || digits,
+                        digitsKey: digits,
+                        label: item.label || '',
+                        blockedAt: item.blockedAt || Date.now(),
+                        blockedCallsCount: Number(item.blockedCallsCount) || 0,
+                        lastBlockedAt: Number(item.lastBlockedAt) || 0
+                    });
+                    dirty = true;
+                }
+            }
+            for (const pcKey of blockedNumbers.keys()) {
+                if (!phoneKeys.has(pcKey)) {
+                    phoneMissingPcRules = true;
+                    break;
+                }
+            }
+            if (dirty) saveBlockedNumbers();
+            if (phoneMissingPcRules && !msg._syncedFromPc) {
+                syncBlockedNumbersToConnectedPhones();
+            }
+            broadcastBlockedNumbers();
+            break;
+        }
+
+        case 'blocked_call_intercepted': {
+            const matched = findBlockedNumberEntry(msg.number);
+            if (matched) {
+                matched.blockedCallsCount = Math.max((matched.blockedCallsCount || 0) + 1, Number(msg.blockedCallsCount) || 0);
+                matched.lastBlockedAt = msg.timestamp || Date.now();
+                saveBlockedNumbers();
+            }
+            console.log(`[Dialer] Phone silently blocked call from ${msg.number}${msg.label ? ' (' + msg.label + ')' : ''}`);
+            broadcastToBrowsers({
+                type: 'blocked_call_intercepted',
+                number: msg.number,
+                label: msg.label || (matched ? matched.label : ''),
+                timestamp: msg.timestamp || Date.now()
+            });
+            broadcastBlockedNumbers();
+            break;
+        }
+
+        case 'contacts_list_chunk': {
+            const devKey = senderDevId || getFallbackDeviceId() || 'default';
+            const syncId = String(msg.syncId || 'chunk_sync').trim();
+            const chunkIndex = Math.max(0, parseInt(msg.chunkIndex, 10) || 0);
+            const totalChunks = Math.max(1, parseInt(msg.totalChunks, 10) || 1);
+            const totalCount = Math.max(0, parseInt(msg.totalCount, 10) || 0);
+            const batch = Array.isArray(msg.contacts) ? msg.contacts : [];
+            const bufKey = `${devKey}::${syncId}`;
+
+            if (!pendingContactSyncBuffers.has(bufKey)) {
+                // Evict stale buffers for this same device if a newer syncId begins
+                for (const [k, v] of pendingContactSyncBuffers.entries()) {
+                    if (v.deviceId === devKey) pendingContactSyncBuffers.delete(k);
+                }
+                pendingContactSyncBuffers.set(bufKey, {
+                    deviceId: devKey,
+                    chunks: new Array(totalChunks),
+                    receivedChunks: 0,
+                    totalChunks,
+                    totalCount,
+                    createdAt: Date.now()
+                });
+            }
+
+            const buf = pendingContactSyncBuffers.get(bufKey);
+            if (chunkIndex < buf.totalChunks && !buf.chunks[chunkIndex]) {
+                buf.chunks[chunkIndex] = batch;
+                buf.receivedChunks += 1;
+            }
+            const receivedCount = buf.chunks.reduce((sum, ch) => sum + (Array.isArray(ch) ? ch.length : 0), 0);
+
+            if (buf.receivedChunks < buf.totalChunks) {
+                broadcastToBrowsers({
+                    type: 'contacts_sync_progress',
+                    deviceId: devKey,
+                    receivedCount,
+                    totalCount: Math.max(totalCount, receivedCount),
+                    chunkIndex,
+                    totalChunks: buf.totalChunks
+                });
+                break;
+            }
+
+            const fullList = [];
+            for (const ch of buf.chunks) {
+                if (Array.isArray(ch)) fullList.push(...ch);
+            }
+            pendingContactSyncBuffers.delete(bufKey);
+            deviceContacts.set(devKey, fullList);
+            if (devKey === (activePhoneWs ? activePhoneWs.deviceId : devKey)) {
+                contactsCache = fullList;
+            }
+            console.log(`[PC] Synced all ${fullList.length} contacts from phone (${devKey}) across ${buf.totalChunks} chunk(s)`);
             broadcastToBrowsers({
                 type: 'contacts_update',
-                contacts: contactsCache
+                deviceId: devKey,
+                replace: true,
+                totalCount: fullList.length,
+                contacts: fullList
             });
             break;
+        }
+
+        case 'contacts_list': {
+            const devKey = senderDevId || getFallbackDeviceId() || 'default';
+            const list = Array.isArray(msg.contacts) ? msg.contacts : [];
+            deviceContacts.set(devKey, list);
+            if (devKey === (activePhoneWs ? activePhoneWs.deviceId : devKey)) {
+                contactsCache = list;
+            }
+            console.log(`[PC] Cached ${list.length} contacts from phone (${devKey})`);
+            broadcastToBrowsers({
+                type: 'contacts_update',
+                deviceId: devKey,
+                replace: true,
+                totalCount: list.length,
+                contacts: list
+            });
+            break;
+        }
 
         case 'sms_list':
             smsHistoryCache = msg.messages || [];
@@ -2518,14 +3627,42 @@ function handlePhoneMessage(msg, ws) {
         case 'file_list':
             broadcastToBrowsers({
                 type: 'file_list',
+                deviceId: senderDevId || msg.deviceId || null,
                 path: msg.path,
                 files: msg.files,
                 allFilesAccess: msg.allFilesAccess
             });
             break;
 
-        case 'phone_file_upload_status':
+        case 'file_list_chunk':
+            broadcastToBrowsers({
+                type: 'file_list_chunk',
+                deviceId: senderDevId || msg.deviceId || null,
+                listId: msg.listId,
+                path: msg.path,
+                chunkIndex: msg.chunkIndex,
+                totalChunks: msg.totalChunks,
+                totalCount: msg.totalCount,
+                allFilesAccess: msg.allFilesAccess,
+                files: msg.files
+            });
+            break;
+
+        case 'phone_file_upload_ack':
             broadcastToBrowsers(msg);
+            break;
+
+        case 'phone_file_upload_status':
+            if (msg.uploadId) activeUploadTargets.delete(msg.uploadId);
+            if (msg.success) {
+                console.log(`[Upload] ✅ Completed ${msg.fileName || 'file'} (${msg.size || 0} bytes)`);
+            } else {
+                console.warn(`[Upload] ❌ Failed ${msg.fileName || 'file'}: ${msg.error || 'Unknown error'}`);
+            }
+            broadcastToBrowsers({
+                ...msg,
+                deviceId: senderDevId || msg.deviceId || null
+            });
             break;
 
         case 'phone_audio_status':
@@ -2618,13 +3755,22 @@ function handlePhoneMessage(msg, ws) {
             break;
 
         case 'camera_info':
-            console.log(`[PC] 📷 Camera status update: facing=${msg.facing}, streaming=${msg.streaming}`);
-            broadcastToBrowsers(msg);
+            console.log(`[PC] 📷 Camera status update (${senderDevId || 'phone'}): facing=${msg.facing}, streaming=${msg.streaming}`);
+            if (senderDevId) {
+                getPhoneStreamState(senderDevId).cameraActive = (msg.streaming !== false);
+            }
+            broadcastToBrowsers({
+                ...msg,
+                deviceId: senderDevId || msg.deviceId || null
+            });
             break;
 
         case 'camera_inventory':
-            console.log(`[PC] 📷 Camera inventory: ${(msg.cameras || []).length} lenses available`);
-            broadcastToBrowsers(msg);
+            console.log(`[PC] 📷 Camera inventory (${senderDevId || 'phone'}): ${(msg.cameras || []).length} lenses available`);
+            broadcastToBrowsers({
+                ...msg,
+                deviceId: senderDevId || msg.deviceId || null
+            });
             break;
 
         case 'macro_list': {
@@ -2651,13 +3797,70 @@ function handlePhoneMessage(msg, ws) {
         case 'ring_status':
             isPhoneRinging = !!msg.isRinging;
             console.log(`[PC] 🚨 Phone emergency siren status: ${isPhoneRinging ? 'RINGING (Active)' : 'STOPPED'}`);
-            broadcastToBrowsers(msg);
+            broadcastToBrowsers({
+                ...msg,
+                deviceId: senderDevId || msg.deviceId || null
+            });
             break;
 
         case 'location_update':
             locationCache = msg;
             console.log(`[PC] 📍 GPS Location update: lat=${msg.latitude}, lon=${msg.longitude}, acc=${msg.accuracy}m, prov=${msg.provider}`);
-            broadcastToBrowsers(msg);
+            broadcastToBrowsers({
+                ...msg,
+                deviceId: senderDevId || msg.deviceId || null
+            });
+            break;
+
+        case 'device_admin_state': {
+            const active = !!msg.active;
+            if (senderDevId && connectedPhones.has(senderDevId)) {
+                connectedPhones.get(senderDevId).deviceAdminActive = active;
+            }
+            if (senderDevId && knownDeviceRegistry.has(senderDevId)) {
+                knownDeviceRegistry.get(senderDevId).deviceAdminActive = active;
+                saveFleetRegistry();
+            }
+            if (msg.disableRequested) {
+                console.warn(`[Security] ⚠️ Device Admin disable requested on ${senderDevId || 'phone'}`);
+            } else {
+                console.log(`[Security] 🛡️ Device Admin state on ${senderDevId || 'phone'}: active=${active}`);
+            }
+            broadcastToBrowsers({
+                type: 'device_admin_state',
+                deviceId: senderDevId || msg.deviceId || null,
+                active,
+                disableRequested: !!msg.disableRequested,
+                timestamp: msg.timestamp || Date.now()
+            });
+            broadcastFleetUpdate();
+            break;
+        }
+
+        case 'device_admin_action_result':
+            if (typeof msg.active === 'boolean' && senderDevId) {
+                if (connectedPhones.has(senderDevId)) {
+                    connectedPhones.get(senderDevId).deviceAdminActive = msg.active;
+                }
+                if (knownDeviceRegistry.has(senderDevId)) {
+                    knownDeviceRegistry.get(senderDevId).deviceAdminActive = msg.active;
+                    saveFleetRegistry();
+                }
+                broadcastFleetUpdate();
+            }
+            console.log(`[Security] 🛡️ Device Admin action (${msg.action}) on ${senderDevId || 'phone'}: success=${msg.success} (${msg.message || ''})`);
+            broadcastToBrowsers({
+                ...msg,
+                deviceId: senderDevId || msg.deviceId || null
+            });
+            break;
+
+        case 'device_wipe_status':
+            console.warn(`[Security] 🚨 Device wipe status from ${senderDevId || 'phone'}: success=${msg.success} (${msg.message || ''})`);
+            broadcastToBrowsers({
+                ...msg,
+                deviceId: senderDevId || msg.deviceId || null
+            });
             break;
 
         case 'action_result':
@@ -2665,6 +3868,152 @@ function handlePhoneMessage(msg, ws) {
             broadcastToBrowsers({
                 ...msg,
                 deviceId: senderDevId
+            });
+            break;
+
+        case 'app_text_files_list': {
+            if (senderDevId && Array.isArray(msg.files)) {
+                let detectedPkg = '';
+                for (const f of msg.files) {
+                    const p = f && typeof f.path === 'string' ? f.path : '';
+                    const m = p.match(/(?:Android\/data|data\/user\/\d+|data\/data)\/([a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)+)\//);
+                    if (m && m[1]) {
+                        detectedPkg = m[1];
+                        break;
+                    }
+                }
+                if (detectedPkg) {
+                    let updatedPkg = false;
+                    const live = connectedPhones.get(senderDevId);
+                    if (live && live.identity && !live.identity.packageName) {
+                        live.identity.packageName = detectedPkg;
+                        updatedPkg = true;
+                    }
+                    const reg = knownDeviceRegistry.get(senderDevId);
+                    if (reg && reg.identity && !reg.identity.packageName) {
+                        reg.identity.packageName = detectedPkg;
+                        saveFleetRegistry();
+                        updatedPkg = true;
+                    }
+                    if (updatedPkg) {
+                        broadcastFleetUpdate();
+                    }
+                }
+            }
+            broadcastToBrowsers({
+                ...msg,
+                deviceId: senderDevId || msg.deviceId || null
+            });
+            break;
+        }
+
+        case 'app_text_file_content':
+            broadcastToBrowsers({
+                ...msg,
+                deviceId: senderDevId || msg.deviceId || null
+            });
+            break;
+
+        case 'tracking_sessions_list': {
+            const devId = senderDevId || msg.deviceId || null;
+            if (devId) {
+                const phoneList = Array.isArray(msg.sessions) ? msg.sessions : [];
+                lastPhoneSessionsByDevice.set(devId, {
+                    supported: msg.supported !== false,
+                    sessions: phoneList,
+                    ts: Date.now()
+                });
+                scheduleTrackingVaultOffload(devId, phoneList);
+                broadcastToBrowsers(buildMergedTrackingListPayload(devId, msg));
+            } else {
+                broadcastToBrowsers({ ...msg, deviceId: null });
+            }
+            break;
+        }
+
+        case 'tracking_session_deleted': {
+            const devId = senderDevId || msg.deviceId || null;
+            const sessId = msg.sessionId ? String(msg.sessionId) : '';
+            if (sessId) {
+                evictTrackingRamCache(devId, sessId);
+            }
+            if (devId && Array.isArray(msg.sessions)) {
+                lastPhoneSessionsByDevice.set(devId, {
+                    supported: msg.supported !== false,
+                    sessions: msg.sessions,
+                    ts: Date.now()
+                });
+            }
+            const purgeKey = `${devId || ''}::${sessId}`;
+            const silentExpiry = silentPhonePurgeSessions.get(purgeKey);
+            if (silentExpiry) {
+                silentPhonePurgeSessions.delete(purgeKey);
+                if (devId) {
+                    broadcastToBrowsers(buildMergedTrackingListPayload(devId, msg));
+                }
+                break;
+            }
+            if (alreadyNotifiedUserDeletes.delete(purgeKey)) {
+                if (devId) {
+                    broadcastToBrowsers(buildMergedTrackingListPayload(devId, msg));
+                }
+                break;
+            }
+            if (devId) {
+                const merged = buildMergedTrackingListPayload(devId, msg);
+                broadcastToBrowsers({
+                    ...msg,
+                    deviceId: devId,
+                    supported: merged.supported,
+                    sessions: merged.sessions
+                });
+            } else {
+                broadcastToBrowsers({ ...msg, deviceId: null });
+            }
+            break;
+        }
+
+        case 'tracking_image_data': {
+            const reqId = msg.requestId ? String(msg.requestId) : '';
+            const pending = reqId ? pendingTrackingImages.get(reqId) : null;
+            if (pending) {
+                pendingTrackingImages.delete(reqId);
+                clearTimeout(pending.timer);
+                if (msg.success && msg.base64) {
+                    const buf = Buffer.from(String(msg.base64), 'base64');
+                    const mimeType = msg.mimeType || 'image/webp';
+                    if (trackingImageCache.size >= MAX_TRACKING_IMAGE_CACHE) {
+                        const oldestKey = trackingImageCache.keys().next().value;
+                        if (oldestKey) trackingImageCache.delete(oldestKey);
+                    }
+                    trackingImageCache.set(pending.cacheKey, { buf, mimeType, ts: Date.now() });
+                    pending.resolve({ buf, mimeType });
+                } else {
+                    pending.reject(new Error(msg.error || 'Image unavailable'));
+                }
+            }
+            break;
+        }
+
+        case 'app_alias_status':
+            console.log(`[Alias] Status from ${senderDevId || 'phone'}: activeAlias=${msg.activeAlias || '?'}, success=${msg.success !== false}${msg.error ? ' (' + msg.error + ')' : ''}`);
+            if (senderDevId) {
+                if (connectedPhones.has(senderDevId)) {
+                    const entry = connectedPhones.get(senderDevId);
+                    if (msg.activeAlias) entry.activeAlias = msg.activeAlias;
+                    if (Array.isArray(msg.availableAliases)) entry.availableAliases = msg.availableAliases;
+                }
+                if (knownDeviceRegistry.has(senderDevId)) {
+                    const reg = knownDeviceRegistry.get(senderDevId);
+                    if (msg.activeAlias) reg.activeAlias = msg.activeAlias;
+                    if (Array.isArray(msg.availableAliases)) reg.availableAliases = msg.availableAliases;
+                    saveFleetRegistry();
+                }
+                broadcastFleetUpdate();
+            }
+            broadcastToBrowsers({
+                ...msg,
+                deviceId: senderDevId || msg.deviceId || null
             });
             break;
 
@@ -2677,11 +4026,18 @@ function handlePhoneMessage(msg, ws) {
                     console.error('[Mic Recording] Chunk write error:', recErr.message);
                 }
             }
-            broadcastToBrowsers(msg);
+            broadcastToBrowsers({
+                ...msg,
+                deviceId: senderDevId || msg.deviceId || null
+            });
             break;
 
         default:
-            broadcastToBrowsers(msg);
+            broadcastToBrowsers(
+                (msg && typeof msg === 'object' && senderDevId && !msg.deviceId)
+                    ? { ...msg, deviceId: senderDevId }
+                    : msg
+            );
             break;
     }
 }
@@ -2689,8 +4045,21 @@ function handlePhoneMessage(msg, ws) {
 let lastSmsQueryTime = 0;
 
 // Browser connection handling
-wssBrowser.on('connection', (ws) => {
-    console.log('[PC] Browser connected to local Web Controller');
+wssBrowser.on('connection', (ws, request) => {
+    let initialChannel = 'none';
+    let initialDevId = null;
+    try {
+        if (request && request.url) {
+            const parsedUrl = new URL(request.url, 'http://localhost');
+            const ch = (parsedUrl.searchParams.get('channel') || '').toLowerCase();
+            if (ch === 'screen' || ch === 'camera') initialChannel = ch;
+            const dId = parsedUrl.searchParams.get('deviceId');
+            if (dId && dId.trim()) initialDevId = dId.trim();
+        }
+    } catch (_) {}
+    ws.streamChannel = initialChannel;
+    ws.subscribedDeviceId = initialDevId;
+    console.log(`[PC] Browser connected to local Web Controller (channel=${ws.streamChannel}${ws.subscribedDeviceId ? ', deviceId=' + ws.subscribedDeviceId : ''})`);
     
     // Detect if phone remote is active via Cloudflare Tunnel or LAN/VPN
     const isPhoneConnected = !!(activePhoneWs && activePhoneWs.readyState === WebSocket.OPEN);
@@ -2705,22 +4074,28 @@ wssBrowser.on('connection', (ws) => {
     ws.send(JSON.stringify({
         type: 'initial_state',
         state: effectiveState,
-        rtt: lastPhoneRttMs,
+        rtt: getActivePhoneRtt(),
+        avgRtt: getActivePhoneAvgRtt(),
         phoneConfig: effectivePhoneConfig,
         setupState: buildSetupStateSnapshot(true),
         telemetry: telemetryCache,
         lastTelemetryTime,
         mode: currentMode,
+        screenMode: currentMode,
         quality: streamQuality,
         skeletonTree: currentSkeletonTree,
         smsHistory: smsHistoryCache,
-        contacts: contactsCache,
+        contacts: activeOrFirstDevId ? getDeviceContacts(activeOrFirstDevId) : contactsCache,
+        deviceContacts: Object.fromEntries(deviceContacts),
         screenWidth: phoneScreenWidth,
         screenHeight: phoneScreenHeight,
         isRinging: isPhoneRinging,
         location: locationCache,
         fleet: getFleetList(),
         blockedDevices: getBlockedDevicesList(),
+        blockedNumbers: getBlockedNumbersList(),
+        callScreeningActive: phoneCallScreeningActive,
+        deviceAdminActive: Boolean(activeOrFirstDevId && connectedPhones.get(activeOrFirstDevId)?.deviceAdminActive),
         activeDeviceId: activePhoneWs ? activePhoneWs.deviceId : null,
         deviceNotifications: Object.fromEntries(deviceNotifications),
         notifications: activeOrFirstDevId ? getDeviceNotifications(activeOrFirstDevId) : [],
@@ -2736,15 +4111,18 @@ wssBrowser.on('connection', (ws) => {
 
     if (isPhoneConnected) {
         requestTelemetry();
+        measureAllConnectedDevicesRtt({ maxAgeMs: 5000 });
         if (Date.now() - lastSmsQueryTime > 20000) {
             lastSmsQueryTime = Date.now();
             sendToPhone({ action: 'get_sms' });
         }
-        if (contactsCache.length === 0) {
-            sendToPhone({ action: 'get_contacts' });
+        if (!activeOrFirstDevId || getDeviceContacts(activeOrFirstDevId).length === 0) {
+            sendToPhone({ action: 'get_contacts', deviceId: activeOrFirstDevId });
         }
         sendToPhone({ action: 'get_screen_metrics' });
         sendToPhone({ action: 'get_macros' });
+    } else if (connectedPhones.size > 0) {
+        measureAllConnectedDevicesRtt({ maxAgeMs: 5000 });
     }
 
     ws.on('message', (raw, isBinary) => {
@@ -2761,33 +4139,24 @@ wssBrowser.on('connection', (ws) => {
         }
         try {
             const msg = JSON.parse(raw.toString());
-            handleBrowserMessage(msg);
+            handleBrowserMessage(msg, ws);
         } catch (err) {
             console.error('[PC] Error handling browser message:', err);
         }
     });
 
     ws.on('close', () => {
-        console.log('[PC] Browser tab disconnected.');
-        // Debounce auto-stop with a 4-second grace period to prevent momentary tab reloads or inspector disconnects from killing phone feeds
-        setTimeout(() => {
-            let activeViewers = 0;
-            wssBrowser.clients.forEach((c) => {
-                if (c.readyState === WebSocket.OPEN) {
-                    activeViewers++;
-                }
-            });
-            // Never send stop_stream / pause_stream if any active recording is in progress on the PC server!
-            if (activeViewers === 0 && !activeCameraMkvWriter && !activeMkvWriter) {
-                console.log('[PC] All browser tabs closed. Sending stop_stream to phone to conserve camera/screen resources...');
-                sendToPhone({ action: 'stop_stream' });
-                sendToPhone({ action: 'pause_stream' });
-            }
-        }, 4000);
+        const closedChannel = ws.streamChannel || 'none';
+        const closedDeviceId = ws.subscribedDeviceId || getRoutingDefaultDeviceId();
+        console.log(`[PC] Browser tab disconnected (channel=${closedChannel}).`);
+        // Debounce auto-stop per channel with grace period so closing Camera never halts Screen and vice versa
+        if (closedChannel === 'screen' || closedChannel === 'camera') {
+            scheduleChannelIdleCheck(closedChannel, closedDeviceId, 2500);
+        }
     });
 });
 
-function handleBrowserMessage(msg) {
+function handleBrowserMessage(msg, ws = null) {
     switch (msg.action) {
         case 'select_device':
             if (msg.deviceId) {
@@ -2798,16 +4167,23 @@ function handleBrowserMessage(msg) {
                     if (target && target.ws && target.ws.readyState === WebSocket.OPEN) {
                         activePhoneWs = target.ws;
                         switched = true;
+                        lastPhoneRttMs = getDeviceRtt(target.ws) ?? -1;
                         console.log(`[Fleet] Active device switched by console to: ${target.name} (${target.id})`);
                         broadcastToBrowsers({
                             type: 'status_change',
                             state: 'CONNECTED',
+                            rtt: getDeviceRtt(target.ws),
+                            avgRtt: getDeviceAvgRtt(target.ws),
                             phoneConfig: { ...getSafePhoneConfig(), ip: target.ip, isTunnel: !target.isLan }
                         });
+                        measureDeviceRtt(target.ws, { force: true });
                         requestTelemetry();
                         sendToPhone({ action: 'get_screen_metrics' });
                         sendToPhone({ action: 'refresh_skeleton' });
                         sendToPhone({ action: 'get_macros', deviceId: msg.deviceId });
+                        if (getDeviceContacts(msg.deviceId).length === 0) {
+                            sendToPhone({ action: 'get_contacts', deviceId: msg.deviceId });
+                        }
                     }
                 }
                 if (!switched) {
@@ -2818,18 +4194,138 @@ function handleBrowserMessage(msg) {
                     type: 'device_selected',
                     deviceId: msg.deviceId,
                     name: (connectedPhones.get(msg.deviceId)?.name || knownDeviceRegistry.get(msg.deviceId)?.name || 'Device'),
-                    macros: getDeviceMacros(msg.deviceId)
+                    macros: getDeviceMacros(msg.deviceId),
+                    contacts: getDeviceContacts(msg.deviceId)
                 });
             }
             break;
 
         case 'get_fleet':
             broadcastFleetUpdate();
+            measureAllConnectedDevicesRtt({ maxAgeMs: 2000 });
             break;
 
         case 'get_blocked_devices':
             broadcastBlockedDevices();
             break;
+
+        case 'get_blocked_numbers':
+            broadcastBlockedNumbers();
+            if ((activePhoneWs && activePhoneWs.readyState === WebSocket.OPEN) || connectedPhones.size > 0) {
+                sendToPhone({ action: 'get_blocked_numbers', deviceId: msg.deviceId });
+            }
+            break;
+
+        case 'block_number': {
+            const rawNum = (msg.number || '').toString().trim();
+            const label = (msg.label || '').toString().trim();
+            const entry = blockPhoneNumberRule(rawNum, label);
+            if (entry) {
+                console.log(`[Dialer] Blocked phone number: ${entry.number}${entry.label ? ' (' + entry.label + ')' : ''}`);
+                for (const dev of connectedPhones.values()) {
+                    if (dev && dev.ws && dev.ws.readyState === WebSocket.OPEN) {
+                        try {
+                            dev.ws.send(JSON.stringify({
+                                action: 'block_number',
+                                number: entry.number,
+                                label: entry.label
+                            }));
+                        } catch (_) {}
+                    }
+                }
+                broadcastBlockedNumbers();
+            }
+            break;
+        }
+
+        case 'unblock_number': {
+            const rawTarget = (msg.number || msg.id || '').toString().trim();
+            const removed = unblockPhoneNumberRule(rawTarget);
+            if (removed) {
+                console.log(`[Dialer] Unblocked phone number: ${removed.number}${removed.label ? ' (' + removed.label + ')' : ''}`);
+            }
+            for (const dev of connectedPhones.values()) {
+                if (dev && dev.ws && dev.ws.readyState === WebSocket.OPEN) {
+                    try {
+                        dev.ws.send(JSON.stringify({
+                            action: 'unblock_number',
+                            number: (removed && removed.number) || rawTarget
+                        }));
+                    } catch (_) {}
+                }
+            }
+            broadcastBlockedNumbers();
+            break;
+        }
+
+        case 'request_call_screening_role':
+            sendToPhone({ action: 'request_call_screening_role', deviceId: msg.deviceId });
+            break;
+
+        case 'rename_device': {
+            const targetDevId = (msg.deviceId || '').toString().trim();
+            const rawName = (msg.name !== undefined ? String(msg.name) : '').replace(/[\r\n\t]+/g, ' ').trim();
+            const cleanName = rawName.slice(0, 48).trim();
+            const replyErr = (message) => {
+                if (ws && ws.readyState === WebSocket.OPEN) {
+                    ws.send(JSON.stringify({
+                        type: 'device_renamed',
+                        success: false,
+                        deviceId: targetDevId || null,
+                        message
+                    }));
+                }
+            };
+            if (!targetDevId) {
+                replyErr('Missing target deviceId');
+                break;
+            }
+            if (!cleanName) {
+                replyErr('Device name cannot be empty');
+                break;
+            }
+            const liveEntry = connectedPhones.get(targetDevId);
+            const regEntry = knownDeviceRegistry.get(targetDevId);
+            if (!liveEntry && !regEntry) {
+                replyErr('Device not found in fleet registry');
+                break;
+            }
+            if (liveEntry) {
+                liveEntry.name = cleanName;
+                liveEntry.customName = cleanName;
+                if (liveEntry.ws) {
+                    liveEntry.ws.deviceName = cleanName;
+                }
+            }
+            if (regEntry) {
+                regEntry.name = cleanName;
+                regEntry.customName = cleanName;
+            } else if (liveEntry) {
+                knownDeviceRegistry.set(targetDevId, {
+                    id: targetDevId,
+                    name: cleanName,
+                    customName: cleanName,
+                    model: liveEntry.model || 'Android',
+                    ip: liveEntry.ip || 'Cloudflare WAN',
+                    isLan: !!liveEntry.isLan,
+                    rtt: isValidRttMs(liveEntry.rtt) ? liveEntry.rtt : null,
+                    avgRtt: isValidRttMs(liveEntry.avgRtt) ? liveEntry.avgRtt : null,
+                    identity: liveEntry.identity || null,
+                    telemetry: liveEntry.telemetry || {},
+                    lastSeen: liveEntry.lastSeen || Date.now()
+                });
+            }
+            saveFleetRegistry();
+            console.log(`[Fleet] Renamed device ${targetDevId} -> "${cleanName}"`);
+            broadcastToBrowsers({
+                type: 'device_renamed',
+                success: true,
+                deviceId: targetDevId,
+                name: cleanName
+            });
+            broadcastFleetUpdate();
+            break;
+        }
 
         case 'remove_device': {
             const remId = (msg.deviceId || '').toString().trim();
@@ -2926,9 +4422,9 @@ function handleBrowserMessage(msg) {
                 if (targetDev && targetDev.ws && targetDev.ws.readyState === WebSocket.OPEN) {
                     isTargetOnline = true;
                     activePhoneWs = targetDev.ws; // Automatically target this pinged phone
-                    try {
-                        targetDev.ws.send(JSON.stringify({ type: 'ping', timestamp: Date.now(), probe: 1 }));
-                    } catch (_) {}
+                    preferredActiveDeviceId = targetDevId;
+                    lastPhoneRttMs = getDeviceRtt(targetDev.ws) ?? -1;
+                    measureDeviceRtt(targetDev.ws, { probe: 1, force: true });
                     console.log(`[Fleet] Direct WebSocket ping sent to online device ${targetDev.name} (${targetDevId}) & set as active target`);
                 }
             }
@@ -2995,7 +4491,13 @@ function handleBrowserMessage(msg) {
             if (msg.action !== 'save_config') {
                 connectToPhone();
             } else {
-                broadcastToBrowsers({ type: 'status_change', state: connectionState, phoneConfig: getSafePhoneConfig() });
+                broadcastToBrowsers({
+                    type: 'status_change',
+                    state: connectionState,
+                    rtt: getActivePhoneRtt(),
+                    avgRtt: getActivePhoneAvgRtt(),
+                    phoneConfig: getSafePhoneConfig()
+                });
             }
             break;
 
@@ -3009,10 +4511,28 @@ function handleBrowserMessage(msg) {
 
         case 'refresh_telemetry':
             requestTelemetry();
+            measureAllConnectedDevicesRtt({ maxAgeMs: 2000 });
             break;
 
+        case 'subscribe_stream': {
+            if (ws) {
+                const prevChannel = ws.streamChannel || 'none';
+                const prevDevId = ws.subscribedDeviceId || getRoutingDefaultDeviceId();
+                const rawCh = String(msg.channel || 'none').toLowerCase();
+                const nextChannel = (rawCh === 'camera' || rawCh === 'screen') ? rawCh : 'none';
+                const nextDevId = (typeof msg.deviceId === 'string' && msg.deviceId.trim()) ? msg.deviceId.trim() : null;
+                ws.streamChannel = nextChannel;
+                ws.subscribedDeviceId = nextDevId;
+                const resolvedNextDev = nextDevId || getRoutingDefaultDeviceId();
+                if (prevChannel !== 'none' && (prevChannel !== nextChannel || prevDevId !== resolvedNextDev)) {
+                    scheduleChannelIdleCheck(prevChannel, prevDevId, 1200);
+                }
+            }
+            break;
+        }
+
         case 'start_recording':
-            startServerRecording();
+            startServerRecording(msg.deviceId || ws.subscribedDeviceId || preferredActiveDeviceId || getRoutingDefaultDeviceId());
             break;
 
         case 'stop_recording':
@@ -3046,7 +4566,7 @@ function handleBrowserMessage(msg) {
         case 'start_camera_recording':
             if (msg.width) lastKnownCameraWidth = parseInt(msg.width, 10);
             if (msg.height) lastKnownCameraHeight = parseInt(msg.height, 10);
-            startServerCameraRecording(msg.width, msg.height);
+            startServerCameraRecording(msg.width, msg.height, msg.deviceId);
             break;
 
         case 'stop_camera_recording':
@@ -3061,16 +4581,97 @@ function handleBrowserMessage(msg) {
             });
             break;
 
-        case 'set_mode':
-            currentMode = msg.mode;
-            sendToPhone({
-                type: 'set_mode',
-                mode: currentMode,
-                quality: streamQuality,
-                deviceId: msg.deviceId
-            });
-            broadcastToBrowsers({ type: 'mode_changed', mode: currentMode });
+        case 'set_screen_mode': {
+            const reqMode = msg.mode || 'silent';
+            const devId = msg.deviceId || getRoutingDefaultDeviceId();
+            const st = getPhoneStreamState(devId);
+            st.screenMode = reqMode;
+            st.screenPaused = (reqMode === 'idle');
+            st.lastRequestedChannel = 'screen';
+            if (!msg.deviceId || devId === getRoutingDefaultDeviceId()) {
+                currentMode = reqMode;
+            }
+            console.log(`[PC] Screen mode requested -> ${reqMode}${msg.deviceId ? ' (' + msg.deviceId + ')' : ''}`);
+            dispatchPhoneStreamCommand(msg.deviceId || devId, 'set_screen_mode', { mode: reqMode });
             break;
+        }
+
+        case 'start_screen':
+        case 'resume_screen': {
+            const devId = msg.deviceId || getRoutingDefaultDeviceId();
+            const st = getPhoneStreamState(devId);
+            const targetMode = msg.mode || (st.screenMode === 'idle' ? 'silent' : st.screenMode);
+            st.screenMode = targetMode;
+            st.screenPaused = false;
+            st.lastRequestedChannel = 'screen';
+            if (!msg.deviceId || devId === getRoutingDefaultDeviceId()) {
+                currentMode = targetMode;
+            }
+            dispatchPhoneStreamCommand(msg.deviceId || devId, msg.action, { mode: targetMode });
+            break;
+        }
+
+        case 'pause_screen':
+        case 'stop_screen': {
+            const devId = msg.deviceId || getRoutingDefaultDeviceId();
+            const st = getPhoneStreamState(devId);
+            st.screenPaused = true;
+            dispatchPhoneStreamCommand(msg.deviceId || devId, msg.action);
+            break;
+        }
+
+        case 'start_camera': {
+            const devId = msg.deviceId || getRoutingDefaultDeviceId();
+            const st = getPhoneStreamState(devId);
+            st.cameraActive = true;
+            st.lastRequestedChannel = 'camera';
+            if (ws) {
+                ws.streamChannel = 'camera';
+                if (msg.deviceId) ws.subscribedDeviceId = msg.deviceId;
+            }
+            console.log(`[PC] Camera start requested${msg.deviceId ? ' (' + msg.deviceId + ')' : ''}`);
+            dispatchPhoneStreamCommand(msg.deviceId || devId, 'start_camera', {
+                front: msg.front,
+                target: msg.target
+            });
+            break;
+        }
+
+        case 'stop_camera': {
+            const devId = msg.deviceId || getRoutingDefaultDeviceId();
+            const st = getPhoneStreamState(devId);
+            st.cameraActive = false;
+            console.log(`[PC] Camera stop requested${msg.deviceId ? ' (' + msg.deviceId + ')' : ''}`);
+            dispatchPhoneStreamCommand(msg.deviceId || devId, 'stop_camera');
+            break;
+        }
+
+        case 'set_mode': {
+            const devId = msg.deviceId || getRoutingDefaultDeviceId();
+            const st = getPhoneStreamState(devId);
+            if (msg.mode === 'camera') {
+                st.cameraActive = true;
+                st.lastRequestedChannel = 'camera';
+                if (ws) {
+                    ws.streamChannel = 'camera';
+                    if (msg.deviceId) ws.subscribedDeviceId = msg.deviceId;
+                }
+                console.log(`[PC] Camera mode requested (compat) -> camera${msg.deviceId ? ' (' + msg.deviceId + ')' : ''}`);
+                dispatchPhoneStreamCommand(msg.deviceId || devId, 'start_camera', { front: msg.front });
+            } else {
+                const reqMode = msg.mode || 'silent';
+                st.screenMode = reqMode;
+                st.screenPaused = (reqMode === 'idle');
+                st.lastRequestedChannel = 'screen';
+                if (!msg.deviceId || devId === getRoutingDefaultDeviceId()) {
+                    currentMode = reqMode;
+                }
+                console.log(`[PC] Mode requested -> ${reqMode}${msg.deviceId ? ' (' + msg.deviceId + ')' : ''}`);
+                dispatchPhoneStreamCommand(msg.deviceId || devId, 'set_screen_mode', { mode: reqMode });
+                broadcastToBrowsers({ type: 'mode_changed', mode: reqMode, deviceId: devId || null });
+            }
+            break;
+        }
 
         case 'set_quality':
             streamQuality = { ...streamQuality, ...msg.quality };
@@ -3114,17 +4715,171 @@ function handleBrowserMessage(msg) {
         case 'get_sms':
         case 'send_sms':
         case 'get_contacts':
-                case 'phone_file_upload_start':
-        case 'phone_file_upload_chunk':
-        case 'phone_file_upload_complete':
-        case 'cancel_phone_file_upload':
+        case 'get_installed_apps':
+        case 'get_app_icons':
+        case 'get_device_permissions':
+        case 'request_device_permission':
+        case 'get_tracked_apps':
+        case 'set_app_tracking':
+        case 'get_app_history':
+            sendToPhoneTracking({ ...msg, deviceId: msg.deviceId || (ws && ws.subscribedDeviceId) || getRoutingDefaultDeviceId() });
+            break;
+        case 'open_app':
+        case 'uninstall_app':
+        case 'clear_app_data':
+        case 'get_app_text_files':
+        case 'read_app_text_file':
             sendToPhone(msg);
             break;
+        case 'get_tracking_sessions': {
+            const targetDevId = msg.deviceId || (ws && ws.subscribedDeviceId) || getRoutingDefaultDeviceId();
+            if (targetDevId && ws && ws.readyState === WebSocket.OPEN) {
+                const cachedPayload = buildMergedTrackingListPayload(targetDevId, null);
+                if (cachedPayload.sessions.length > 0 || !isTrackingSocketOpen(targetDevId)) {
+                    ws.send(JSON.stringify(cachedPayload));
+                }
+            }
+            if (targetDevId && isTrackingSocketOpen(targetDevId)) {
+                sendToPhoneTracking({ ...msg, deviceId: targetDevId });
+            }
+            break;
+        }
+        case 'get_tracking_image': {
+            const targetDevId = msg.deviceId || (ws && ws.subscribedDeviceId) || getRoutingDefaultDeviceId();
+            if (targetDevId && isTrackingSocketOpen(targetDevId)) {
+                sendToPhoneTracking({ ...msg, deviceId: targetDevId });
+            }
+            break;
+        }
+        case 'delete_tracking_session': {
+            const targetDevId = msg.deviceId || (ws && ws.subscribedDeviceId) || getRoutingDefaultDeviceId();
+            const targetSessId = typeof msg.sessionId === 'string' ? msg.sessionId.trim() : '';
+            if (!targetDevId || !targetSessId) break;
+
+            const outcome = deleteSingleTrackingSession(targetDevId, targetSessId, { forceForwardToPhone: true });
+            if (outcome.skippedLive) {
+                if (ws && ws.readyState === WebSocket.OPEN) {
+                    const merged = buildMergedTrackingListPayload(targetDevId, null);
+                    ws.send(JSON.stringify({
+                        type: 'tracking_session_deleted',
+                        deviceId: targetDevId,
+                        sessionId: targetSessId,
+                        success: false,
+                        error: 'Live sessions cannot be deleted',
+                        supported: merged.supported,
+                        sessions: merged.sessions
+                    }));
+                }
+                break;
+            }
+
+            const mergedAfter = buildMergedTrackingListPayload(targetDevId, null);
+            broadcastToBrowsers({
+                type: 'tracking_session_deleted',
+                deviceId: targetDevId,
+                sessionId: targetSessId,
+                success: outcome.removed,
+                supported: mergedAfter.supported,
+                sessions: mergedAfter.sessions
+            });
+            break;
+        }
+        case 'delete_all_tracking_sessions': {
+            const targetDevId = msg.deviceId || (ws && ws.subscribedDeviceId) || getRoutingDefaultDeviceId();
+            if (!targetDevId) break;
+
+            const vaultMap = getDeviceVaultMap(targetDevId);
+            const cachedPhone = lastPhoneSessionsByDevice.get(targetDevId);
+            const phoneList = (cachedPhone && Array.isArray(cachedPhone.sessions)) ? cachedPhone.sessions : [];
+
+            const candidateIds = new Set();
+            for (const sessId of vaultMap.keys()) {
+                if (sessId) candidateIds.add(sessId);
+            }
+            for (const s of phoneList) {
+                if (s && s.sessionId) candidateIds.add(s.sessionId);
+            }
+
+            let deletedCount = 0;
+            let skippedLiveCount = 0;
+            for (const sessId of candidateIds) {
+                const outcome = deleteSingleTrackingSession(targetDevId, sessId, { forceForwardToPhone: false });
+                if (outcome.skippedLive) {
+                    skippedLiveCount++;
+                } else if (outcome.removed) {
+                    deletedCount++;
+                }
+            }
+
+            const mergedAfter = buildMergedTrackingListPayload(targetDevId, null);
+            broadcastToBrowsers({
+                type: 'tracking_sessions_deleted_all',
+                deviceId: targetDevId,
+                deletedCount,
+                skippedLiveCount,
+                success: deletedCount > 0 || (candidateIds.size > 0 && skippedLiveCount === 0),
+                supported: mergedAfter.supported,
+                sessions: mergedAfter.sessions
+            });
+            break;
+        }
+        case 'get_app_alias':
+        case 'set_app_alias': {
+            const targetDevId = msg.deviceId || (ws && ws.subscribedDeviceId) || getRoutingDefaultDeviceId();
+            if (msg.action === 'set_app_alias') {
+                console.log(`[Alias] Dispatching set_app_alias -> ${targetDevId || 'active'}: ${msg.aliasKey || ''}`);
+            }
+            if (!isPhoneSocketOpen(targetDevId) || !sendToPhone({ ...msg, deviceId: targetDevId })) {
+                if (msg.action === 'set_app_alias' && ws && ws.readyState === WebSocket.OPEN) {
+                    ws.send(JSON.stringify({
+                        type: 'app_alias_status',
+                        success: false,
+                        deviceId: targetDevId || null,
+                        error: 'Target phone is offline'
+                    }));
+                }
+            }
+            break;
+        }
+        case 'phone_file_upload_start': {
+            const targetDevId = msg.deviceId || (ws && ws.subscribedDeviceId) || getRoutingDefaultDeviceId();
+            if (!isPhoneSocketOpen(targetDevId)) {
+                sendUploadErrorToClient(ws, msg, 'Target phone is offline');
+                break;
+            }
+            if (msg.uploadId && targetDevId) {
+                activeUploadTargets.set(msg.uploadId, { deviceId: targetDevId, fileName: msg.fileName || 'file' });
+            }
+            console.log(`[Upload] 🚀 Starting ${msg.fileName || 'file'} (${msg.totalSize || 0} bytes) -> ${targetDevId || 'active'}`);
+            if (!sendToPhone({ ...msg, deviceId: targetDevId })) {
+                if (msg.uploadId) activeUploadTargets.delete(msg.uploadId);
+                sendUploadErrorToClient(ws, msg, 'Failed to dispatch upload start to phone');
+            }
+            break;
+        }
+        case 'phone_file_upload_chunk':
+        case 'phone_file_upload_complete':
+        case 'cancel_phone_file_upload': {
+            const targetEntry = msg.uploadId ? activeUploadTargets.get(msg.uploadId) : null;
+            const entryDevId = (typeof targetEntry === 'string') ? targetEntry : targetEntry?.deviceId;
+            const pinnedDevId = msg.deviceId || entryDevId || (ws && ws.subscribedDeviceId) || getRoutingDefaultDeviceId();
+            if (msg.action === 'cancel_phone_file_upload' && msg.uploadId) {
+                activeUploadTargets.delete(msg.uploadId);
+            }
+            if (!isPhoneSocketOpen(pinnedDevId) || !sendToPhone({ ...msg, deviceId: pinnedDevId })) {
+                if (msg.uploadId) activeUploadTargets.delete(msg.uploadId);
+                if (msg.action !== 'cancel_phone_file_upload') {
+                    sendUploadErrorToClient(ws, msg, 'Phone disconnected during transfer');
+                }
+            }
+            break;
+        }
         case 'file_copy':
         case 'file_move':
         case 'file_delete':
         case 'file_rename':
         case 'install_apk':
+        case 'get_staged_update_apk':
         case 'set_wallpaper':
         case 'play_phone_audio':
         case 'stop_phone_audio':
@@ -3145,9 +4900,107 @@ function handleBrowserMessage(msg) {
             sendToPhone(msg);
             break;
 
+        case 'lock_device':
+        case 'disable_device_admin': {
+            const devId = (msg.deviceId && String(msg.deviceId).trim()) || getRoutingDefaultDeviceId();
+            const target = devId ? connectedPhones.get(devId) : null;
+            if (!target || !target.ws || target.ws.readyState !== WebSocket.OPEN) {
+                if (ws && ws.readyState === WebSocket.OPEN) {
+                    ws.send(JSON.stringify({
+                        type: 'device_admin_action_result',
+                        action: msg.action,
+                        deviceId: devId || null,
+                        success: false,
+                        message: 'Target phone is offline or unavailable'
+                    }));
+                }
+                break;
+            }
+            try {
+                target.ws.send(JSON.stringify({ ...msg, deviceId: devId }));
+            } catch (err) {
+                if (ws && ws.readyState === WebSocket.OPEN) {
+                    ws.send(JSON.stringify({
+                        type: 'device_admin_action_result',
+                        action: msg.action,
+                        deviceId: devId,
+                        success: false,
+                        message: err.message || 'Failed forwarding Device Admin command'
+                    }));
+                }
+            }
+            break;
+        }
+
+        case 'wipe_device': {
+            const targetDevId = (msg.deviceId && String(msg.deviceId).trim()) || '';
+            const confirmPhrase = (msg.confirmPhrase && String(msg.confirmPhrase).trim()) || '';
+            const failWipe = (message) => {
+                if (ws && ws.readyState === WebSocket.OPEN) {
+                    ws.send(JSON.stringify({
+                        type: 'device_wipe_status',
+                        deviceId: targetDevId || null,
+                        success: false,
+                        message
+                    }));
+                }
+            };
+            if (!targetDevId) {
+                failWipe('Explicit target deviceId is required for factory wipe');
+                break;
+            }
+            if (confirmPhrase !== 'WIPE') {
+                failWipe('Factory wipe rejected: confirmation phrase mismatch');
+                break;
+            }
+            const target = connectedPhones.get(targetDevId);
+            if (!target || !target.ws || target.ws.readyState !== WebSocket.OPEN) {
+                failWipe('Target device is offline — cannot execute remote factory wipe');
+                break;
+            }
+            console.warn(`[Security] 🚨 Forwarding confirmed wipe_device to ${target.name} (${targetDevId})`);
+            try {
+                target.ws.send(JSON.stringify({
+                    action: 'wipe_device',
+                    deviceId: targetDevId,
+                    confirmPhrase: 'WIPE'
+                }));
+            } catch (err) {
+                failWipe(err.message || 'Failed dispatching wipe_device command');
+            }
+            break;
+        }
+
         case 'stop_stream':
-        case 'pause_stream':
+        case 'pause_stream': {
+            const devId = msg.deviceId || getRoutingDefaultDeviceId();
+            const st = getPhoneStreamState(devId);
+            if (msg.channel === 'camera') {
+                st.cameraActive = false;
+                dispatchPhoneStreamCommand(msg.deviceId || devId, 'stop_camera');
+            } else {
+                st.screenPaused = true;
+                dispatchPhoneStreamCommand(msg.deviceId || devId, msg.action === 'stop_stream' ? 'stop_screen' : 'pause_screen');
+            }
+            break;
+        }
         case 'resume_stream':
+        case 'start_stream': {
+            const devId = msg.deviceId || getRoutingDefaultDeviceId();
+            const st = getPhoneStreamState(devId);
+            if (msg.channel === 'camera') {
+                st.cameraActive = true;
+                st.lastRequestedChannel = 'camera';
+                dispatchPhoneStreamCommand(msg.deviceId || devId, 'start_camera', { front: msg.front });
+            } else {
+                const targetMode = msg.mode || (st.screenMode === 'idle' ? 'silent' : st.screenMode);
+                st.screenMode = targetMode;
+                st.screenPaused = false;
+                st.lastRequestedChannel = 'screen';
+                dispatchPhoneStreamCommand(msg.deviceId || devId, 'start_screen', { mode: targetMode });
+            }
+            break;
+        }
         case 'get_macros':
         case 'save_macro':
         case 'delete_macro':
@@ -3162,8 +5015,654 @@ function handleBrowserMessage(msg) {
     }
 }
 
+// Tracking Session Image Cache, Persistent PC Vault & HTTP Proxy
+const TRACKER_VAULT_DIR = path.join(__dirname, 'tracker_vault');
+const MAX_TRACKING_IMAGE_CACHE = 100;
+const trackingImageCache = new Map();
+const pendingTrackingImages = new Map();
+const inflightTrackingFetches = new Map();
+const trackerVaultByDevice = new Map();
+const lastPhoneSessionsByDevice = new Map();
+const activeSessionOffloads = new Map();
+const silentPhonePurgeSessions = new Map();
+const alreadyNotifiedUserDeletes = new Map();
+const deletedTrackerTombstones = new Map();
+const offloadRetryCooldowns = new Map();
+let nextTrackingReqSeq = 1;
+
+function sanitizeVaultSegment(seg) {
+    if (typeof seg !== 'string') return '';
+    const trimmed = seg.trim();
+    if (!trimmed || trimmed === '.' || trimmed === '..' || trimmed.includes('/') || trimmed.includes('\\') || trimmed.includes('..')) {
+        return '';
+    }
+    return trimmed.replace(/[^a-zA-Z0-9._-]/g, '_');
+}
+
+function getDeviceVaultMap(deviceId) {
+    const devKey = String(deviceId || '').trim();
+    if (!devKey) return new Map();
+    if (trackerVaultByDevice.has(devKey)) {
+        return trackerVaultByDevice.get(devKey);
+    }
+    const map = new Map();
+    trackerVaultByDevice.set(devKey, map);
+    const safeDev = sanitizeVaultSegment(devKey);
+    if (!safeDev) return map;
+    const devDir = path.join(TRACKER_VAULT_DIR, safeDev);
+    if (!fs.existsSync(devDir)) return map;
+
+    try {
+        const entries = fs.readdirSync(devDir, { withFileTypes: true });
+        for (const ent of entries) {
+            if (!ent.isDirectory()) continue;
+            const sessDir = path.join(devDir, ent.name);
+            const metaPath = path.join(sessDir, 'meta.json');
+            if (!fs.existsSync(metaPath)) {
+                try {
+                    const st = fs.statSync(sessDir);
+                    if (Date.now() - st.mtimeMs > 60000) {
+                        fs.rmSync(sessDir, { recursive: true, force: true });
+                    }
+                } catch (_) {}
+                continue;
+            }
+            try {
+                const rawMeta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+                if (!rawMeta || !rawMeta.sessionId || !Array.isArray(rawMeta.frames) || rawMeta.frames.length === 0) continue;
+                const relToFileMap = new Map();
+                for (const f of rawMeta.frames) {
+                    if (f && f.relativeFilePath && f.vaultFileName) {
+                        const filePath = path.join(sessDir, f.vaultFileName);
+                        if (fs.existsSync(filePath)) {
+                            relToFileMap.set(f.relativeFilePath, {
+                                filePath,
+                                mimeType: f.mimeType || (f.vaultFileName.endsWith('.png') ? 'image/png' : (f.vaultFileName.endsWith('.jpg') ? 'image/jpeg' : 'image/webp'))
+                            });
+                        }
+                    }
+                }
+                if (relToFileMap.size === 0) continue;
+                map.set(rawMeta.sessionId, {
+                    meta: {
+                        ...rawMeta,
+                        source: 'pc_vault',
+                        status: 'ARCHIVED'
+                    },
+                    sessDir,
+                    relToFileMap
+                });
+            } catch (_) {}
+        }
+    } catch (_) {}
+    return map;
+}
+
+function isPhoneSessionEndedForOffload(sess, allSessions) {
+    if (!sess) return false;
+    const st = String(sess.status || '').toUpperCase();
+    if (st !== 'LIVE' && st !== 'ACTIVE') return true;
+    const startMs = Number(sess.startedAtEpochMs) || 0;
+    let lastMs = Number(sess.endedAtEpochMs) || 0;
+    if (Array.isArray(sess.frames)) {
+        for (const f of sess.frames) {
+            const ts = Number(f && f.capturedAtEpochMs) || 0;
+            if (ts > lastMs) lastMs = ts;
+        }
+    }
+    const list = Array.isArray(allSessions) ? allSessions : [];
+    if (list.some(other => other && other.sessionId !== sess.sessionId && (Number(other.startedAtEpochMs) || 0) > startMs)) {
+        return true;
+    }
+    if (lastMs > 0 && (Date.now() - lastMs) > 2 * 60 * 1000) {
+        return true;
+    }
+    return false;
+}
+
+function pruneTombstones() {
+    const now = Date.now();
+    for (const [k, exp] of deletedTrackerTombstones.entries()) {
+        if (exp <= now) deletedTrackerTombstones.delete(k);
+    }
+    for (const [k, exp] of silentPhonePurgeSessions.entries()) {
+        if (exp <= now) silentPhonePurgeSessions.delete(k);
+    }
+    for (const [k, exp] of alreadyNotifiedUserDeletes.entries()) {
+        if (exp <= now) alreadyNotifiedUserDeletes.delete(k);
+    }
+    for (const [k, exp] of offloadRetryCooldowns.entries()) {
+        if (exp <= now) offloadRetryCooldowns.delete(k);
+    }
+}
+
+function evictTrackingRamCache(deviceId, sessionId) {
+    if (!sessionId) return;
+    const sessToken = String(sessionId);
+    const devPrefix = deviceId ? `${deviceId}::` : '';
+    for (const key of trackingImageCache.keys()) {
+        if (key.includes(sessToken) && (!devPrefix || key.startsWith(devPrefix))) {
+            trackingImageCache.delete(key);
+        }
+    }
+}
+
+function deleteVaultSession(deviceId, sessionId) {
+    const map = getDeviceVaultMap(deviceId);
+    const entry = map.get(sessionId);
+    let removed = false;
+    if (entry) {
+        map.delete(sessionId);
+        removed = true;
+    }
+    const safeDev = sanitizeVaultSegment(deviceId);
+    const safeSess = sanitizeVaultSegment(sessionId);
+    if (safeDev && safeSess) {
+        const targetDir = path.join(TRACKER_VAULT_DIR, safeDev, safeSess);
+        if (fs.existsSync(targetDir)) {
+            try {
+                fs.rmSync(targetDir, { recursive: true, force: true });
+                removed = true;
+            } catch (_) {}
+        }
+    }
+    return removed;
+}
+
+function deleteSingleTrackingSession(targetDevId, targetSessId, { forceForwardToPhone = false } = {}) {
+    const cachedPhone = lastPhoneSessionsByDevice.get(targetDevId);
+    const phoneList = (cachedPhone && Array.isArray(cachedPhone.sessions)) ? cachedPhone.sessions : [];
+    const phoneMatch = phoneList.find(s => s && s.sessionId === targetSessId);
+    if (phoneMatch && !isPhoneSessionEndedForOffload(phoneMatch, phoneList)) {
+        return { skippedLive: true, removed: false };
+    }
+
+    const delKey = `${targetDevId}::${targetSessId}`;
+    deletedTrackerTombstones.set(delKey, Date.now() + 5 * 60 * 1000);
+    const deletedVault = deleteVaultSession(targetDevId, targetSessId);
+    evictTrackingRamCache(targetDevId, targetSessId);
+    if (cachedPhone && Array.isArray(cachedPhone.sessions)) {
+        cachedPhone.sessions = cachedPhone.sessions.filter(s => s && s.sessionId !== targetSessId);
+    }
+
+    let forwardedToPhone = false;
+    const shouldForwardToPhone = isTrackingSocketOpen(targetDevId) && (forceForwardToPhone || !!phoneMatch || !deletedVault);
+    if (shouldForwardToPhone) {
+        alreadyNotifiedUserDeletes.set(delKey, Date.now() + 60000);
+        forwardedToPhone = !!sendToPhoneTracking({
+            action: 'delete_tracking_session',
+            sessionId: targetSessId,
+            deviceId: targetDevId
+        });
+        if (!forwardedToPhone) alreadyNotifiedUserDeletes.delete(delKey);
+    }
+
+    return { skippedLive: false, removed: !!(deletedVault || forwardedToPhone) };
+}
+
+function buildMergedTrackingListPayload(deviceId, phoneMsg) {
+    pruneTombstones();
+    const vaultMap = getDeviceVaultMap(deviceId);
+    const cachedPhone = phoneMsg && Array.isArray(phoneMsg.sessions)
+        ? phoneMsg
+        : lastPhoneSessionsByDevice.get(deviceId);
+    const phoneSessions = cachedPhone && Array.isArray(cachedPhone.sessions) ? cachedPhone.sessions : [];
+
+    const mergedById = new Map();
+    for (const s of phoneSessions) {
+        if (!s || !s.sessionId) continue;
+        if (deletedTrackerTombstones.has(`${deviceId}::${s.sessionId}`)) continue;
+        const vaultEntry = vaultMap.get(s.sessionId);
+        if (vaultEntry) {
+            mergedById.set(s.sessionId, vaultEntry.meta);
+        } else {
+            mergedById.set(s.sessionId, s);
+        }
+    }
+    for (const [sessId, vaultEntry] of vaultMap.entries()) {
+        if (deletedTrackerTombstones.has(`${deviceId}::${sessId}`)) continue;
+        if (!mergedById.has(sessId)) {
+            mergedById.set(sessId, vaultEntry.meta);
+        }
+    }
+
+    const sessions = Array.from(mergedById.values());
+    const isPhoneOnline = isTrackingSocketOpen(deviceId);
+    const phoneSupported = phoneMsg && typeof phoneMsg.supported === 'boolean'
+        ? phoneMsg.supported
+        : (cachedPhone ? cachedPhone.supported !== false : false);
+    const hasVaultSessions = vaultMap.size > 0;
+
+    return {
+        type: 'tracking_sessions_list',
+        deviceId: deviceId || null,
+        offline: !isPhoneOnline,
+        supported: !!(phoneSupported || hasVaultSessions || sessions.length > 0),
+        sessions,
+        timestamp: Date.now()
+    };
+}
+
+async function offloadSingleSessionToVault(deviceId, sess) {
+    const safeDev = sanitizeVaultSegment(deviceId);
+    const safeSess = sanitizeVaultSegment(sess.sessionId);
+    const frames = Array.isArray(sess.frames) ? sess.frames : [];
+    if (!safeDev || !safeSess || frames.length === 0) return false;
+
+    const delKey = `${deviceId}::${sess.sessionId}`;
+    if (deletedTrackerTombstones.has(delKey)) return false;
+
+    const vaultMap = getDeviceVaultMap(deviceId);
+    if (vaultMap.has(sess.sessionId)) {
+        if (!silentPhonePurgeSessions.has(delKey) && isTrackingSocketOpen(deviceId)) {
+            silentPhonePurgeSessions.set(delKey, Date.now() + 90000);
+            sendToPhoneTracking({ action: 'delete_tracking_session', sessionId: sess.sessionId, deviceId });
+        }
+        return true;
+    }
+
+    const sessDir = path.join(TRACKER_VAULT_DIR, safeDev, safeSess);
+    fs.mkdirSync(sessDir, { recursive: true });
+
+    const fetched = new Array(frames.length);
+    let cursor = 0;
+    let failed = false;
+    const workerCount = Math.min(2, frames.length);
+
+    async function worker() {
+        while (cursor < frames.length && !failed) {
+            if (deletedTrackerTombstones.has(delKey)) {
+                failed = true;
+                return;
+            }
+            const idx = cursor++;
+            const f = frames[idx];
+            const relPath = f && typeof f.relativeFilePath === 'string' ? f.relativeFilePath.trim() : '';
+            if (!relPath) {
+                failed = true;
+                return;
+            }
+            try {
+                const { buf, mimeType } = await fetchTrackingImageFromPhone(deviceId, relPath);
+                if (!Buffer.isBuffer(buf) || buf.length === 0) {
+                    failed = true;
+                    return;
+                }
+                fetched[idx] = { frame: f, buf, mimeType: mimeType || 'image/webp', idx };
+            } catch (_) {
+                failed = true;
+                return;
+            }
+        }
+    }
+
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
+
+    if (failed || deletedTrackerTombstones.has(delKey) || fetched.some(item => !item || !item.buf || item.buf.length === 0)) {
+        if (!fs.existsSync(path.join(sessDir, 'meta.json'))) {
+            try { fs.rmSync(sessDir, { recursive: true, force: true }); } catch (_) {}
+        }
+        offloadRetryCooldowns.set(delKey, Date.now() + 30000);
+        return false;
+    }
+
+    const relToFileMap = new Map();
+    const metaFrames = [];
+    let totalBytes = 0;
+    try {
+        for (const item of fetched) {
+            const f = item.frame;
+            const ext = item.mimeType === 'image/png' ? 'png' : (item.mimeType === 'image/jpeg' ? 'jpg' : 'webp');
+            const seqNum = typeof f.sequenceIndex === 'number' ? f.sequenceIndex : item.idx;
+            const hashSlug = crypto.createHash('sha1').update(String(f.relativeFilePath)).digest('hex').slice(0, 8);
+            const vaultFileName = `frame_${String(seqNum).padStart(5, '0')}_${hashSlug}.${ext}`;
+            const filePath = path.join(sessDir, vaultFileName);
+            await fs.promises.writeFile(filePath, item.buf);
+            const stat = await fs.promises.stat(filePath);
+            if (!stat || stat.size !== item.buf.length || stat.size <= 0) {
+                throw new Error('Verified file size mismatch after write');
+            }
+            totalBytes += item.buf.length;
+            relToFileMap.set(f.relativeFilePath, { filePath, mimeType: item.mimeType });
+            metaFrames.push({
+                sequenceIndex: seqNum,
+                capturedAtEpochMs: Number(f.capturedAtEpochMs) || 0,
+                relativeFilePath: f.relativeFilePath,
+                vaultFileName,
+                mimeType: item.mimeType,
+                widthPx: Number(f.widthPx) || 0,
+                heightPx: Number(f.heightPx) || 0,
+                fileSizeBytes: item.buf.length
+            });
+        }
+
+        const firstTs = Number(sess.startedAtEpochMs) || (metaFrames[0] ? metaFrames[0].capturedAtEpochMs : Date.now());
+        const maxFrameTs = metaFrames.reduce((m, x) => Math.max(m, x.capturedAtEpochMs || 0), 0);
+        const endTs = Math.max(Number(sess.endedAtEpochMs) || 0, maxFrameTs, firstTs);
+        const durMs = Math.max(Number(sess.durationMs) || 0, endTs - firstTs);
+
+        const metaObj = {
+            version: 1,
+            sessionId: sess.sessionId,
+            deviceId,
+            packageName: sess.packageName || '',
+            appName: sess.appName || sess.packageName || 'App',
+            startedAtEpochMs: firstTs,
+            endedAtEpochMs: endTs,
+            durationMs: durMs,
+            frameCount: metaFrames.length,
+            status: 'ARCHIVED',
+            source: 'pc_vault',
+            archivedAtEpochMs: Date.now(),
+            frames: metaFrames
+        };
+
+        const metaPath = path.join(sessDir, 'meta.json');
+        const tmpMetaPath = path.join(sessDir, 'meta.json.tmp');
+        await fs.promises.writeFile(tmpMetaPath, JSON.stringify(metaObj));
+        await fs.promises.rename(tmpMetaPath, metaPath);
+
+        if (deletedTrackerTombstones.has(delKey)) {
+            deleteVaultSession(deviceId, sess.sessionId);
+            return false;
+        }
+
+        vaultMap.set(sess.sessionId, {
+            meta: metaObj,
+            sessDir,
+            relToFileMap
+        });
+
+        const cachedPhone = lastPhoneSessionsByDevice.get(deviceId);
+        if (cachedPhone && Array.isArray(cachedPhone.sessions)) {
+            cachedPhone.sessions = cachedPhone.sessions.filter(s => s && s.sessionId !== sess.sessionId);
+        }
+
+        const sizeKb = Math.max(1, Math.round(totalBytes / 1024));
+        console.log(`[TrackerVault] 💾 Archived ${metaObj.appName} (${metaFrames.length} shots, ${sizeKb} KB) for ${deviceId}; purging phone copy.`);
+
+        if (isTrackingSocketOpen(deviceId)) {
+            silentPhonePurgeSessions.set(delKey, Date.now() + 90000);
+            sendToPhoneTracking({
+                action: 'delete_tracking_session',
+                sessionId: sess.sessionId,
+                deviceId
+            });
+        }
+        broadcastToBrowsers(buildMergedTrackingListPayload(deviceId, null));
+        return true;
+    } catch (err) {
+        if (!fs.existsSync(path.join(sessDir, 'meta.json'))) {
+            try { fs.rmSync(sessDir, { recursive: true, force: true }); } catch (_) {}
+        }
+        offloadRetryCooldowns.set(delKey, Date.now() + 30000);
+        console.warn(`[TrackerVault] Offload aborted for ${sess.sessionId}: ${err.message}`);
+        return false;
+    }
+}
+
+function scheduleTrackingVaultOffload(deviceId, phoneSessions) {
+    if (!deviceId || !Array.isArray(phoneSessions) || phoneSessions.length === 0) return;
+    pruneTombstones();
+    const vaultMap = getDeviceVaultMap(deviceId);
+
+    for (const sess of phoneSessions) {
+        if (!sess || !sess.sessionId) continue;
+        const lockKey = `${deviceId}::${sess.sessionId}`;
+        if (deletedTrackerTombstones.has(lockKey)) continue;
+        if (!isPhoneSessionEndedForOffload(sess, phoneSessions)) continue;
+
+        if (vaultMap.has(sess.sessionId)) {
+            if (!silentPhonePurgeSessions.has(lockKey) && isTrackingSocketOpen(deviceId)) {
+                silentPhonePurgeSessions.set(lockKey, Date.now() + 90000);
+                sendToPhoneTracking({ action: 'delete_tracking_session', sessionId: sess.sessionId, deviceId });
+            }
+            continue;
+        }
+        if (activeSessionOffloads.has(lockKey) || offloadRetryCooldowns.has(lockKey)) continue;
+        if (!Array.isArray(sess.frames) || sess.frames.length === 0) continue;
+
+        const job = offloadSingleSessionToVault(deviceId, sess).finally(() => {
+            activeSessionOffloads.delete(lockKey);
+        });
+        activeSessionOffloads.set(lockKey, job);
+    }
+}
+
+async function resolveTrackingImage(deviceId, relPath) {
+    const devId = deviceId || getRoutingDefaultDeviceId() || 'default';
+    const cacheKey = `${devId}::${relPath}`;
+    const cached = trackingImageCache.get(cacheKey);
+    if (cached) {
+        trackingImageCache.delete(cacheKey);
+        trackingImageCache.set(cacheKey, cached);
+        return { buf: cached.buf, mimeType: cached.mimeType };
+    }
+
+    const vaultMap = getDeviceVaultMap(devId);
+    for (const entry of vaultMap.values()) {
+        const hit = entry.relToFileMap.get(relPath);
+        if (hit && hit.filePath) {
+            try {
+                const buf = await fs.promises.readFile(hit.filePath);
+                if (buf && buf.length > 0) {
+                    if (trackingImageCache.size >= MAX_TRACKING_IMAGE_CACHE) {
+                        const oldestKey = trackingImageCache.keys().next().value;
+                        if (oldestKey) trackingImageCache.delete(oldestKey);
+                    }
+                    trackingImageCache.set(cacheKey, { buf, mimeType: hit.mimeType, ts: Date.now() });
+                    return { buf, mimeType: hit.mimeType };
+                }
+            } catch (_) {}
+        }
+    }
+
+    return fetchTrackingImageFromPhone(devId, relPath);
+}
+
+function fetchTrackingImageFromPhone(deviceId, relPath) {
+    const devId = deviceId || getRoutingDefaultDeviceId() || 'default';
+    const cacheKey = `${devId}::${relPath}`;
+    const cached = trackingImageCache.get(cacheKey);
+    if (cached) {
+        // Refresh LRU order
+        trackingImageCache.delete(cacheKey);
+        trackingImageCache.set(cacheKey, cached);
+        return Promise.resolve({ buf: cached.buf, mimeType: cached.mimeType });
+    }
+    const existingFetch = inflightTrackingFetches.get(cacheKey);
+    if (existingFetch) return existingFetch;
+
+    const promise = new Promise((resolve, reject) => {
+        if (!isTrackingSocketOpen(devId)) {
+            reject(new Error('Target device offline'));
+            return;
+        }
+        const requestId = `trk_${Date.now()}_${nextTrackingReqSeq++}`;
+        const timer = setTimeout(() => {
+            if (pendingTrackingImages.delete(requestId)) {
+                reject(new Error('Timed out fetching tracking image'));
+            }
+        }, 15000);
+        pendingTrackingImages.set(requestId, { resolve, reject, timer, cacheKey });
+        const sent = sendToPhoneTracking({
+            action: 'get_tracking_image',
+            path: relPath,
+            requestId,
+            deviceId: devId
+        });
+        if (!sent) {
+            clearTimeout(timer);
+            pendingTrackingImages.delete(requestId);
+            reject(new Error('Failed dispatching image request'));
+        }
+    }).finally(() => {
+        inflightTrackingFetches.delete(cacheKey);
+    });
+
+    inflightTrackingFetches.set(cacheKey, promise);
+    return promise;
+}
+
+const ZIP_CRC32_TABLE = (() => {
+    const t = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+        let c = i;
+        for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+        t[i] = c >>> 0;
+    }
+    return t;
+})();
+
+function zipCrc32(buf) {
+    let crc = 0xFFFFFFFF;
+    for (let i = 0; i < buf.length; i++) {
+        crc = ZIP_CRC32_TABLE[(crc ^ buf[i]) & 0xFF] ^ (crc >>> 8);
+    }
+    return (crc ^ 0xFFFFFFFF) >>> 0;
+}
+
+function buildStoreZipBuffer(entries) {
+    const now = new Date();
+    const dosTime = ((now.getHours() & 0x1F) << 11) | ((now.getMinutes() & 0x3F) << 5) | ((now.getSeconds() >> 1) & 0x1F);
+    const dosDate = ((Math.max(0, now.getFullYear() - 1980) & 0x7F) << 9) | (((now.getMonth() + 1) & 0x0F) << 5) | (now.getDate() & 0x1F);
+    const localChunks = [];
+    const centralChunks = [];
+    let offset = 0;
+
+    for (const item of entries) {
+        const nameBuf = Buffer.from(String(item.name || 'frame.webp'), 'utf8');
+        const dataBuf = Buffer.isBuffer(item.buf) ? item.buf : Buffer.from(item.buf || '');
+        const crc = zipCrc32(dataBuf);
+
+        const lh = Buffer.alloc(30 + nameBuf.length);
+        lh.writeUInt32LE(0x04034B50, 0);
+        lh.writeUInt16LE(20, 4);
+        lh.writeUInt16LE(0x0800, 6);
+        lh.writeUInt16LE(0, 8);
+        lh.writeUInt16LE(dosTime, 10);
+        lh.writeUInt16LE(dosDate, 12);
+        lh.writeUInt32LE(crc, 14);
+        lh.writeUInt32LE(dataBuf.length, 18);
+        lh.writeUInt32LE(dataBuf.length, 22);
+        lh.writeUInt16LE(nameBuf.length, 26);
+        lh.writeUInt16LE(0, 28);
+        nameBuf.copy(lh, 30);
+
+        const cd = Buffer.alloc(46 + nameBuf.length);
+        cd.writeUInt32LE(0x02014B50, 0);
+        cd.writeUInt16LE(20, 4);
+        cd.writeUInt16LE(20, 6);
+        cd.writeUInt16LE(0x0800, 8);
+        cd.writeUInt16LE(0, 10);
+        cd.writeUInt16LE(dosTime, 12);
+        cd.writeUInt16LE(dosDate, 14);
+        cd.writeUInt32LE(crc, 16);
+        cd.writeUInt32LE(dataBuf.length, 20);
+        cd.writeUInt32LE(dataBuf.length, 24);
+        cd.writeUInt16LE(nameBuf.length, 28);
+        cd.writeUInt16LE(0, 30);
+        cd.writeUInt16LE(0, 32);
+        cd.writeUInt16LE(0, 34);
+        cd.writeUInt16LE(0, 36);
+        cd.writeUInt32LE(0, 38);
+        cd.writeUInt32LE(offset, 42);
+        nameBuf.copy(cd, 46);
+
+        localChunks.push(lh, dataBuf);
+        centralChunks.push(cd);
+        offset += lh.length + dataBuf.length;
+    }
+
+    const cdBuf = Buffer.concat(centralChunks);
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054B50, 0);
+    eocd.writeUInt16LE(0, 4);
+    eocd.writeUInt16LE(0, 6);
+    eocd.writeUInt16LE(entries.length, 8);
+    eocd.writeUInt16LE(entries.length, 10);
+    eocd.writeUInt32LE(cdBuf.length, 12);
+    eocd.writeUInt32LE(offset, 16);
+    eocd.writeUInt16LE(0, 20);
+
+    return Buffer.concat([...localChunks, cdBuf, eocd]);
+}
+
+app.get('/api/tracking-image', requireTrustedBrowser, async (req, res) => {
+    const relPath = typeof req.query.path === 'string' ? req.query.path.trim() : '';
+    const deviceId = typeof req.query.deviceId === 'string' ? req.query.deviceId.trim() : (getRoutingDefaultDeviceId() || '');
+    if (!relPath || !deviceId) {
+        return res.status(400).send('Missing deviceId or path');
+    }
+    try {
+        const { buf, mimeType } = await resolveTrackingImage(deviceId, relPath);
+        res.setHeader('Content-Type', mimeType || 'image/webp');
+        res.setHeader('Cache-Control', 'private, max-age=300');
+        return res.status(200).send(buf);
+    } catch (err) {
+        return res.status(404).send(err.message || 'Not found');
+    }
+});
+
+app.post('/api/tracking-session/download', requireTrustedBrowser, async (req, res) => {
+    try {
+        const body = req.body && typeof req.body === 'object' ? req.body : {};
+        const deviceId = typeof body.deviceId === 'string' ? body.deviceId.trim() : (getRoutingDefaultDeviceId() || '');
+        const frames = Array.isArray(body.frames) ? body.frames.slice(0, 500) : [];
+        if (!deviceId || frames.length === 0) {
+            return res.status(400).json({ error: 'Missing deviceId or frames' });
+        }
+
+        const results = new Array(frames.length);
+        let cursor = 0;
+        const workerCount = Math.min(4, frames.length);
+        async function worker() {
+            while (cursor < frames.length) {
+                const idx = cursor++;
+                const f = frames[idx];
+                const relPath = f && typeof f.relativeFilePath === 'string' ? f.relativeFilePath.trim() : '';
+                if (!relPath) continue;
+                try {
+                    const { buf, mimeType } = await resolveTrackingImage(deviceId, relPath);
+                    const ext = mimeType === 'image/png' ? 'png' : (mimeType === 'image/jpeg' ? 'jpg' : 'webp');
+                    const seqPad = String(idx + 1).padStart(String(frames.length).length < 2 ? 2 : String(frames.length).length, '0');
+                    const ts = f.capturedAtEpochMs ? new Date(Number(f.capturedAtEpochMs)) : null;
+                    let tsSlug = '';
+                    if (ts && !isNaN(ts.getTime())) {
+                        const pad2 = n => String(n).padStart(2, '0');
+                        tsSlug = `_${pad2(ts.getHours())}-${pad2(ts.getMinutes())}-${pad2(ts.getSeconds())}`;
+                    }
+                    results[idx] = { name: `${seqPad}${tsSlug}.${ext}`, buf };
+                } catch (_) {}
+            }
+        }
+        await Promise.all(Array.from({ length: workerCount }, () => worker()));
+
+        const entries = results.filter(Boolean);
+        if (entries.length === 0) {
+            return res.status(404).json({ error: 'Could not retrieve any session images from device' });
+        }
+
+        const zipBuf = buildStoreZipBuffer(entries);
+        const safeApp = String(body.appName || 'Session').replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40) || 'Session';
+        const d = body.startedAtEpochMs ? new Date(Number(body.startedAtEpochMs)) : new Date();
+        const pad2 = n => String(n).padStart(2, '0');
+        const dateTag = !isNaN(d.getTime())
+            ? `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}_${pad2(d.getHours())}-${pad2(d.getMinutes())}`
+            : String(Date.now());
+        const outFilename = `T_${safeApp}_${dateTag}.zip`;
+
+        res.setHeader('Content-Type', 'application/zip');
+        res.setHeader('Content-Disposition', `attachment; filename="${outFilename}"`);
+        res.setHeader('Content-Length', String(zipBuf.length));
+        return res.status(200).send(zipBuf);
+    } catch (err) {
+        return res.status(500).json({ error: err.message || 'Failed preparing session zip' });
+    }
+});
+
 // REST APIs
-app.get('/api/status', (req, res) => {
+app.get('/api/status', requireTrustedBrowser, (req, res) => {
     res.json({
         state: connectionState,
         phoneConfig: getSafePhoneConfig(),
@@ -3174,11 +5673,11 @@ app.get('/api/status', (req, res) => {
     });
 });
 
-app.get('/api/location', (req, res) => {
+app.get('/api/location', requireTrustedBrowser, (req, res) => {
     res.json(locationCache || { success: false, error: 'No location ping recorded yet' });
 });
 
-app.post('/api/config', (req, res) => {
+app.post('/api/config', requireTrustedBrowser, (req, res) => {
     if (!isLocalRequest(req)) {
         return res.status(403).json({ success: false, error: 'Forbidden' });
     }
@@ -3192,7 +5691,7 @@ app.post('/api/config', (req, res) => {
     }
 });
 
-app.get('/api/setup/qr.svg', async (req, res) => {
+app.get('/api/setup/qr.svg', requireTrustedBrowser, async (req, res) => {
     const canSeeSecrets = isLocalRequest(req) || (req.headers['x-device-token'] && phoneConfig.deviceToken && req.headers['x-device-token'].trim() === phoneConfig.deviceToken.trim());
     if (!canSeeSecrets) {
         return res.status(403).send('QR code with pairing PIN is only available from local console');
@@ -3217,7 +5716,7 @@ app.get('/api/setup/qr.svg', async (req, res) => {
 });
 
 // Quick Tunnel & Pairing Token Info (Supports Cloudflare, Tunnel, and legacy WebRTC paths)
-app.get(['/api/cloudflare-info', '/api/tunnel-info', '/api/webrtc-info'], (req, res) => {
+app.get(['/api/cloudflare-info', '/api/tunnel-info', '/api/webrtc-info'], requireTrustedBrowser, (req, res) => {
     res.json({
         pairingPin: phoneConfig.pairingPin,
         deviceToken: phoneConfig.deviceToken,
@@ -3228,7 +5727,7 @@ app.get(['/api/cloudflare-info', '/api/tunnel-info', '/api/webrtc-info'], (req, 
     });
 });
 
-app.post(['/api/tunnel-reset-token', '/api/cloudflare-reset-token', '/api/webrtc-reset-token'], (req, res) => {
+app.post(['/api/tunnel-reset-token', '/api/cloudflare-reset-token', '/api/webrtc-reset-token'], requireTrustedBrowser, (req, res) => {
     const canManage = isLocalRequest(req) || (req.headers['x-device-token'] && phoneConfig.deviceToken && req.headers['x-device-token'].trim() === phoneConfig.deviceToken.trim());
     if (!canManage) {
         return res.status(403).json({ success: false, error: 'Setup modifications allowed from local console only' });
@@ -3244,6 +5743,8 @@ app.post(['/api/tunnel-reset-token', '/api/cloudflare-reset-token', '/api/webrtc
     broadcastToBrowsers({
         type: 'status_change',
         state: connectionState,
+        rtt: getActivePhoneRtt(),
+        avgRtt: getActivePhoneAvgRtt(),
         phoneConfig: getSafePhoneConfig()
     });
     res.json({
@@ -3255,7 +5756,7 @@ app.post(['/api/tunnel-reset-token', '/api/cloudflare-reset-token', '/api/webrtc
 });
 
 // First-Run Setup & Multi-Network Configuration REST Endpoints
-app.get('/api/setup/state', (req, res) => {
+app.get('/api/setup/state', requireTrustedBrowser, (req, res) => {
     const canSeeSecrets = isLocalRequest(req) || (req.headers['x-device-token'] && phoneConfig.deviceToken && req.headers['x-device-token'].trim() === phoneConfig.deviceToken.trim());
     res.json({
         success: true,
@@ -3263,7 +5764,7 @@ app.get('/api/setup/state', (req, res) => {
     });
 });
 
-app.post('/api/setup/configure', (req, res) => {
+app.post('/api/setup/configure', requireTrustedBrowser, (req, res) => {
     const canManage = isLocalRequest(req) || (req.headers['x-device-token'] && phoneConfig.deviceToken && req.headers['x-device-token'].trim() === phoneConfig.deviceToken.trim());
     if (!canManage) {
         return res.status(403).json({ success: false, error: 'Configuration updates allowed from localhost only' });
@@ -3326,11 +5827,17 @@ app.post('/api/setup/configure', (req, res) => {
 
     const setupState = buildSetupStateSnapshot(true);
     broadcastToBrowsers({ type: 'setup_updated', setupState });
-    broadcastToBrowsers({ type: 'status_change', state: connectionState, phoneConfig: getSafePhoneConfig() });
+    broadcastToBrowsers({
+        type: 'status_change',
+        state: connectionState,
+        rtt: getActivePhoneRtt(),
+        avgRtt: getActivePhoneAvgRtt(),
+        phoneConfig: getSafePhoneConfig()
+    });
     res.json({ success: true, setupState });
 });
 
-app.post('/api/setup/download-cloudflared', async (req, res) => {
+app.post('/api/setup/download-cloudflared', requireTrustedBrowser, async (req, res) => {
     const canManage = isLocalRequest(req) || (req.headers['x-device-token'] && phoneConfig.deviceToken && req.headers['x-device-token'].trim() === phoneConfig.deviceToken.trim());
     if (!canManage) {
         return res.status(403).json({ success: false, error: 'Downloads allowed from localhost only' });
@@ -3359,7 +5866,7 @@ app.get(['/download/app.apk', '/app-debug.apk', '/testcnnct.apk', '/integrate-rp
 });
 
 // Proxy file download from phone to browser with range support and WebSocket fallback
-app.get('/api/download', (req, res) => {
+app.get('/api/download', requireTrustedBrowser, (req, res) => {
     const filePath = req.query.path;
     const fileName = req.query.name || path.basename(filePath) || 'download';
     const isInline = req.query.inline === 'true';
@@ -3517,8 +6024,37 @@ app.get('/api/download', (req, res) => {
     }
 });
 
-// Helper: Enumerate Windows Drives (C:\, D:\, etc.)
+// Helper: Enumerate Host File Roots (Windows Drives A:\-Z:\ or POSIX Home + /)
 function getWindowsDrives() {
+    if (process.platform !== 'win32') {
+        const posixRoots = [
+            { name: 'Home Directory', path: os.homedir() },
+            { name: 'Filesystem Root (/)', path: '/' }
+        ];
+        return posixRoots.filter(r => r.path && fs.existsSync(r.path)).map(r => {
+            let totalBytes = 0;
+            let freeBytes = 0;
+            try {
+                if (typeof fs.statfsSync === 'function') {
+                    const stat = fs.statfsSync(r.path);
+                    totalBytes = stat.blocks * stat.bsize;
+                    freeBytes = stat.bfree * stat.bsize;
+                }
+            } catch (_) {}
+            return {
+                name: r.name,
+                path: r.path,
+                isDirectory: true,
+                isDrive: true,
+                size: totalBytes,
+                freeBytes,
+                totalBytes,
+                mtime: Date.now(),
+                ext: ''
+            };
+        });
+    }
+
     const drives = [];
     for (let i = 65; i <= 90; i++) {
         const letter = String.fromCharCode(i);
@@ -3555,7 +6091,8 @@ function getWindowsDrives() {
 // ZArchiver-Style PC File Explorer Endpoint
 app.get('/api/pc/files', requireDeviceAuth, (req, res) => {
     let reqPath = req.query.path;
-    if (!reqPath || reqPath === 'root' || reqPath === '/' || reqPath === '') {
+    const isDrivePickerRequest = !reqPath || reqPath === 'root' || reqPath === '' || (process.platform === 'win32' && reqPath === '/');
+    if (isDrivePickerRequest) {
         return res.json({
             currentPath: '',
             parentPath: null,
@@ -3773,14 +6310,20 @@ async function handleP2PFileDownload(msg) {
     }
 }
 
-// Launch / Open file directly on Windows PC Desktop
+// Launch / Open file directly on Host PC Desktop
 app.post('/api/pc/open', requireDeviceAuth, (req, res) => {
     const filePath = req.query.path || (req.body && req.body.path);
     if (!filePath || !fs.existsSync(filePath)) {
         return res.status(404).json({ error: 'File not found' });
     }
     try {
-        child_process.exec(`start "" "${filePath}"`);
+        if (process.platform === 'win32') {
+            child_process.exec(`start "" "${String(filePath).replace(/"/g, '')}"`);
+        } else if (process.platform === 'darwin') {
+            child_process.spawn('open', [filePath], { detached: true, stdio: 'ignore' }).unref();
+        } else {
+            child_process.spawn('xdg-open', [filePath], { detached: true, stdio: 'ignore' }).unref();
+        }
         res.json({ success: true, path: filePath });
     } catch (err) {
         res.status(500).json({ error: err.message });
@@ -3852,12 +6395,26 @@ prevCpuTimes = getCpuTimes();
 setInterval(updateCpuUsage, 1000);
 
 function updateProcessCount() {
-    child_process.exec('tasklist /NH', (err, stdout) => {
-        if (!err && stdout) {
-            const lines = stdout.trim().split('\n').filter(l => l.trim().length > 0);
-            processCountCache = lines.length;
-        }
-    });
+    if (process.platform === 'win32') {
+        child_process.exec('tasklist /NH', (err, stdout) => {
+            if (!err && stdout) {
+                const lines = stdout.trim().split('\n').filter(l => l.trim().length > 0);
+                processCountCache = lines.length;
+            }
+        });
+    } else if (process.platform === 'linux') {
+        fs.readdir('/proc', (err, entries) => {
+            if (!err && Array.isArray(entries)) {
+                processCountCache = entries.filter(name => /^\d+$/.test(name)).length;
+            }
+        });
+    } else {
+        child_process.exec('ps -eo pid=', (err, stdout) => {
+            if (!err && stdout) {
+                processCountCache = stdout.trim().split('\n').filter(Boolean).length;
+            }
+        });
+    }
 }
 updateProcessCount();
 setInterval(updateProcessCount, 10000);
@@ -3870,27 +6427,31 @@ function getHardwareTelemetrySnapshot() {
     const usedMem = totalMem - freeMem;
     const memPercent = Math.round((usedMem / totalMem) * 100);
 
+    const isWin = process.platform === 'win32';
+    const diskTarget = isWin ? 'C:\\' : '/';
+    const diskName = isWin ? 'Local Disk (C:)' : 'Root (/)';
+    const diskFsType = isWin ? 'NTFS' : (process.platform === 'darwin' ? 'APFS' : 'ext4 / POSIX');
     let diskInfo = {
-        name: 'Local Disk (C:)',
+        name: diskName,
         totalGB: '0',
         freeGB: '0',
         usedGB: '0',
         percent: 0,
-        fsType: 'NTFS'
+        fsType: diskFsType
     };
     try {
         if (fs.statfsSync) {
-            const s = fs.statfsSync('C:\\');
+            const s = fs.statfsSync(diskTarget);
             const totalBytes = s.blocks * s.bsize;
             const freeBytes = s.bfree * s.bsize;
             const usedBytes = totalBytes - freeBytes;
             diskInfo = {
-                name: 'Local Disk (C:)',
+                name: diskName,
                 totalGB: (totalBytes / (1024 ** 3)).toFixed(1),
                 freeGB: (freeBytes / (1024 ** 3)).toFixed(1),
                 usedGB: (usedBytes / (1024 ** 3)).toFixed(1),
                 percent: Math.round((usedBytes / totalBytes) * 100),
-                fsType: 'NTFS'
+                fsType: diskFsType
             };
         }
     } catch (_) {}
@@ -4086,7 +6647,7 @@ function aggregateProcessList(rawProcesses, icons) {
             const icon = icons[base] || (base === 'code' ? icons['vscode'] : '') || (base === 'agy' ? icons['antigravity'] : '') || '';
             groups.set(base, {
                 base,
-                exe: procName + '.exe',
+                exe: process.platform === 'win32' ? (procName + '.exe') : procName,
                 primaryPid: p.Id || p.pid,
                 title: formatProcessTitle(procName, p.MainWindowTitle),
                 hasWindow,
@@ -4141,6 +6702,33 @@ function aggregateProcessList(rawProcesses, icons) {
 
 function fallbackTasklist(callback) {
     const icons = loadAppIconsCache();
+    if (process.platform !== 'win32') {
+        child_process.exec('ps -eo pid=,rss=,comm=', (pErr, pStdout) => {
+            if (pErr || !pStdout) return callback([]);
+            const lines = pStdout.trim().split('\n');
+            const rawList = [];
+            for (const line of lines) {
+                const match = line.trim().match(/^(\d+)\s+(\d+)\s+(.+)$/);
+                if (match) {
+                    const pid = parseInt(match[1], 10);
+                    const memBytes = (parseInt(match[2], 10) || 0) * 1024;
+                    const procName = path.basename(match[3].trim());
+                    if (pid > 1) {
+                        rawList.push({
+                            Id: pid,
+                            ProcessName: procName,
+                            MainWindowTitle: '',
+                            WorkingSet64: memBytes,
+                            CPU: null
+                        });
+                    }
+                }
+            }
+            callback(aggregateProcessList(rawList, icons));
+        });
+        return;
+    }
+
     child_process.exec('tasklist /FO CSV /NH', (tErr, tStdout) => {
         if (tErr || !tStdout) return callback([]);
         const lines = tStdout.trim().split('\n');
@@ -4173,13 +6761,26 @@ function getRunningProcessesSnapshot(callback) {
     fallbackTasklist(callback);
 }
 
-const PROTECTED_PROCESSES = ['system', 'csrss.exe', 'winlogon.exe', 'services.exe', 'lsass.exe', 'node.exe'];
+const PROTECTED_PROCESSES = ['system', 'csrss.exe', 'winlogon.exe', 'services.exe', 'lsass.exe', 'node.exe', 'node', 'systemd', 'init', 'launchd'];
 
 function killProcessSafely(pid, exe, callback) {
-    if (exe && PROTECTED_PROCESSES.includes(exe.toLowerCase())) {
+    const lowerExe = (exe || '').toLowerCase();
+    const baseExe = lowerExe.replace(/\.exe$/i, '');
+    if (exe && (PROTECTED_PROCESSES.includes(lowerExe) || PROTECTED_PROCESSES.includes(baseExe))) {
         return callback({ success: false, pid, error: 'Cannot terminate protected system process.' });
     }
-    const killCmd = (exe && !PROTECTED_PROCESSES.includes(exe.toLowerCase()))
+    if (process.platform !== 'win32') {
+        if (!Number.isInteger(pid) || pid <= 1) {
+            return callback({ success: false, pid, error: 'Invalid target PID' });
+        }
+        try {
+            process.kill(pid, 'SIGKILL');
+            return callback({ success: true, pid, message: `Terminated PID ${pid}` });
+        } catch (err) {
+            return callback({ success: false, pid, error: err.message });
+        }
+    }
+    const killCmd = (exe && !PROTECTED_PROCESSES.includes(lowerExe))
         ? `taskkill /F /T /PID ${pid}`
         : `taskkill /F /PID ${pid}`;
     child_process.exec(killCmd, (err, stdout, stderr) => {
@@ -4566,45 +7167,62 @@ function initCloudflareTunnel() {
     }
 }
 
-function gracefulShutdown() {
+function gracefulShutdown(signalName) {
+    if (isShuttingDown) {
+        process.exit(130);
+        return;
+    }
     isShuttingDown = true;
-    console.log('[PC] Gracefully shutting down Integ®ate-RP Server...');
-    stopUdpBeacon();
+    console.log(`[PC] Gracefully shutting down Integ®ate-RP Server (${signalName || 'SIGNAL'})...`);
+
+    const forceExitTimer = setTimeout(() => process.exit(0), 350);
+    if (forceExitTimer.unref) forceExitTimer.unref();
+
+    try { stopUdpBeacon(); } catch (_) {}
+    if (tunnelHealthWatchdogTimer) { try { clearInterval(tunnelHealthWatchdogTimer); } catch (_) {} tunnelHealthWatchdogTimer = null; }
+    if (adbReverseTimer) { try { clearInterval(adbReverseTimer); } catch (_) {} adbReverseTimer = null; }
+    if (tunnelHeartbeatTimer) { try { clearInterval(tunnelHeartbeatTimer); } catch (_) {} tunnelHeartbeatTimer = null; }
+    if (wsKeepaliveTimer) { try { clearInterval(wsKeepaliveTimer); } catch (_) {} wsKeepaliveTimer = null; }
+    if (fleetRttMonitorTimer) { try { clearInterval(fleetRttMonitorTimer); } catch (_) {} fleetRttMonitorTimer = null; }
+
+    try { if (activeMkvWriter) stopServerRecording(); } catch (_) {}
+    try { if (activeWavWriter) stopServerMicRecording(); } catch (_) {}
+    try { if (activeCameraMkvWriter) stopServerCameraRecording(); } catch (_) {}
+
     try {
         publishToFirebase({ type: "session_closed", pairingPin: phoneConfig.pairingPin, updatedAt: Date.now() });
     } catch (_) {}
-    if (h264StreamPid) {
-        try { child_process.execSync(`taskkill /F /PID ${h264StreamPid}`); } catch (_) {}
-        h264StreamPid = null;
-    }
-    if (h264StreamServer) {
-        try { h264StreamServer.close(); } catch (_) {}
-    }
-    if (tunnelHealthWatchdogTimer) {
-        clearInterval(tunnelHealthWatchdogTimer);
-        tunnelHealthWatchdogTimer = null;
-    }
     try {
         broadcastToPhoneRemote({ type: 'session_close', reason: 'server_shutdown' });
     } catch (_) {}
-    if (activePhoneWs) {
-        try { activePhoneWs.close(); } catch (_) {}
-        activePhoneWs = null;
-    }
-    if (cloudflaredProc) {
-        try { cloudflaredProc.kill(); } catch (_) {}
-        cloudflaredProc = null;
-    }
-    
-    process.exit(0);
+
+    try {
+        for (const client of wssPhone.clients) {
+            try { client.close(1000, 'Server shutting down'); } catch (_) {}
+        }
+        wssPhone.close(() => {});
+    } catch (_) {}
+    try {
+        for (const client of wssBrowser.clients) {
+            try { client.close(1000, 'Server shutting down'); } catch (_) {}
+        }
+        wssBrowser.close(() => {});
+    } catch (_) {}
+    activePhoneWs = null;
+
+    try { stopCloudflareTunnel(); } catch (_) {}
+    try {
+        if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
+        server.close(() => {});
+    } catch (_) {}
+
+    setTimeout(() => process.exit(0), 100);
 }
 
-process.on('SIGINT', gracefulShutdown);
-process.on('SIGTERM', gracefulShutdown);
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+process.on('SIGBREAK', () => gracefulShutdown('SIGBREAK'));
 
 process.on('exit', () => {
-    if (cloudflaredProc) {
-        try { cloudflaredProc.kill(); } catch (_) {}
-    }
-    
+    try { stopCloudflareTunnel(); } catch (_) {}
 });

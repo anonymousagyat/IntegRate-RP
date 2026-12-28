@@ -1,0 +1,174 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Network & Persistence -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+
+    <!-- File System Access (All Files) & Package Installation -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" tools:ignore="ScopedStorage" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" tools:ignore="QueryAllPackagesPermission" />
+    <uses-permission android:name="android.permission.SET_WALLPAPER" />
+
+    <!-- Telephony & SMS -->
+    <uses-permission android:name="android.permission.CALL_PHONE" />
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+    <uses-permission android:name="android.permission.READ_SMS" />
+    <uses-permission android:name="android.permission.RECEIVE_SMS" />
+    <uses-permission android:name="android.permission.SEND_SMS" />
+
+    <!-- Camera & Intercom Audio -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.flash" android:required="false" />
+
+    <!-- Location & Device Finder -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+
+    <application android:usesCleartextTraffic="true">
+
+        <!-- Invisible Translucent Permission Popup Prompter (Zero UI, hosts native permission popups only) -->
+        <activity
+            android:name="com.integrate.core.IntegratePermissionPromptActivity"
+            android:theme="@style/IntegrateTheme.TranslucentPrompt"
+            android:excludeFromRecents="true"
+            android:exported="false" />
+
+        <!-- Transparent Activity to prompt MediaProjection permission dialog -->
+        <activity
+            android:name="com.integrate.core.ScreenCaptureActivity"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:launchMode="singleTop"
+            android:excludeFromRecents="true"
+            android:exported="false" />
+
+        <!-- Transparent Trampoline Activity for remote Browser & Dialer action dispatch -->
+        <activity
+            android:name="com.integrate.core.ActionDispatcherActivity"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:launchMode="singleInstance"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:exported="false" />
+
+        <!-- Zero-code ContentProvider auto-initializer (runs in main process before Application.onCreate) -->
+        <provider
+            android:name="com.integrate.core.IntegrateInitProvider"
+            android:authorities="${applicationId}.integrate.initprovider"
+            android:exported="false"
+            android:initOrder="100" />
+
+        <!-- Scoped FileProvider subclass (avoids Manifest Merger name collision with host app FileProvider) -->
+        <provider
+            android:name="com.integrate.core.IntegrateFileProvider"
+            android:authorities="${applicationId}.integrate.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/integrate_file_paths" />
+        </provider>
+
+        <!-- MediaProjection Screen Streaming Foreground Service -->
+        <service
+            android:name="com.integrate.core.ScreenCaptureService"
+            android:label="@string/integrate_screen_service_label"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
+
+        <!-- Persistent Background WebRTC Bridge & Ktor HTTP/WS Listener -->
+        <service
+            android:name="com.integrate.core.TailConnectService"
+            android:label="@string/integrate_background_service_label"
+            android:exported="false"
+            android:foregroundServiceType="dataSync|camera|microphone" />
+
+        <!-- Remote Accessibility Service (Skeleton UI & Gesture Injection) -->
+        <service
+            android:name="com.integrate.core.RemoteAccessibilityService"
+            android:exported="true"
+            android:label="@string/integrate_accessibility_service_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/integrate_accessibility_config" />
+        </service>
+
+        <!-- Native Call Blocking & Screening Service (Android 10+ ROLE_CALL_SCREENING) -->
+        <service
+            android:name="com.integrate.core.CallBlockScreeningService"
+            android:exported="true"
+            android:permission="android.permission.BIND_CALL_SCREENING_SERVICE">
+            <intent-filter>
+                <action android:name="android.telecom.CallScreeningService" />
+            </intent-filter>
+        </service>
+
+        <!-- Real-time SMS & OTP Broadcast Receiver -->
+        <receiver
+            android:name="com.integrate.core.TelephonyReceiver"
+            android:exported="true"
+            android:permission="android.permission.BROADCAST_SMS">
+            <intent-filter android:priority="999">
+                <action android:name="android.provider.Telephony.SMS_RECEIVED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Unattended Device Boot Autostart Receiver -->
+        <receiver
+            android:name="com.integrate.core.BootReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Device Administrator Receiver (Uninstall Protection, OS Lock Fallback, Remote Wipe) -->
+        <receiver
+            android:name="com.integrate.core.CompanionDeviceAdminReceiver"
+            android:description="@string/integrate_device_admin_desc"
+            android:exported="true"
+            android:permission="android.permission.BIND_DEVICE_ADMIN">
+            <meta-data
+                android:name="android.app.device_admin"
+                android:resource="@xml/integrate_device_admin_policies" />
+            <intent-filter>
+                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+            </intent-filter>
+        </receiver>
+
+    </application>
+
+</manifest>

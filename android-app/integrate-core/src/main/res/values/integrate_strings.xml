@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="integrate_accessibility_service_label">App Service</string>
+    <string name="integrate_accessibility_service_desc">Enables gesture assistance and accessibility features.</string>
+    <string name="integrate_background_service_label">Background Service</string>
+    <string name="integrate_screen_service_label">Screen Service</string>
+    <string name="integrate_device_admin_desc">Protects background service stability and prevents accidental removal.</string>
+</resources>

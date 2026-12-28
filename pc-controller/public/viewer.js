@@ -10,6 +10,10 @@ let dragStartTime = 0;
 let currentSkeletonTree = null;
 let isStreamRunning = true;
 let activeFps = 30;
+let isRecording = false;
+let lastRecordedFilename = '';
+let lastRecordedFilePath = '';
+let viewerSkeletonCaptureTimer = null;
 
 // Parse mode directly from URL query param (?mode=silent, ?mode=video, ?mode=camera, or ?mode=skeleton)
 const urlParams = new URLSearchParams(window.location.search);
@@ -204,12 +208,32 @@ function setupModeUI() {
     }
 }
 
+function getViewerChannel(mode) {
+    if (mode === 'camera') return 'camera';
+    if (mode === 'silent' || mode === 'video') return 'screen';
+    return 'none';
+}
+
+function extractViewerChannelFrame(buffer, expectedChannel) {
+    const bytes = new Uint8Array(buffer);
+    if (bytes.length >= 4 && bytes[0] === 0x49 && bytes[1] === 0x52 && bytes[2] === 0x50) {
+        const ch = bytes[3] === 0x02 ? 'camera' : 'screen';
+        if (ch !== expectedChannel) return null;
+        return buffer.slice(4);
+    }
+    if (bytes.length >= 2 && bytes[0] === 0xFF && bytes[1] === 0xD8) {
+        return buffer;
+    }
+    return null;
+}
+
 function switchMode(newMode) {
     if (activeMode === newMode) return;
     if (typeof isRecording !== 'undefined' && isRecording) {
         stopRecording();
     }
     activeMode = newMode;
+    isStreamRunning = true;
     const url = new URL(window.location.href);
     url.searchParams.set('mode', newMode);
     if (targetDeviceId) {
@@ -217,9 +241,20 @@ function switchMode(newMode) {
     }
     window.history.replaceState({}, '', url.toString());
     setupModeUI();
-    sendToGateway({ action: 'set_mode', mode: activeMode });
-    if (activeMode === 'skeleton') {
+
+    const ch = getViewerChannel(activeMode);
+    sendToGateway({
+        action: 'subscribe_stream',
+        channel: ch,
+        deviceId: targetDeviceId || null
+    });
+    if (activeMode === 'camera') {
+        sendToGateway({ action: 'start_camera', front: currentFacingFront });
+    } else if (activeMode === 'skeleton') {
+        sendToGateway({ action: 'set_screen_mode', mode: 'skeleton' });
         sendToGateway({ action: 'get_skeleton_tree' });
+    } else {
+        sendToGateway({ action: 'start_screen', mode: activeMode });
     }
 }
 
@@ -238,26 +273,37 @@ setupModeUI();
 
 function initWebSocket() {
     const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${wsProtocol}//${window.location.host}/ws-browser`;
+    const initialCh = getViewerChannel(activeMode);
+    const devQuery = targetDeviceId ? `&deviceId=${encodeURIComponent(targetDeviceId)}` : '';
+    const wsUrl = `${wsProtocol}//${window.location.host}/ws-browser?channel=${initialCh}${devQuery}`;
     ws = new WebSocket(wsUrl);
     ws.binaryType = 'arraybuffer';
 
     ws.onopen = () => {
-        if (targetDeviceId) {
-            sendToGateway({ action: 'select_device', deviceId: targetDeviceId });
-        }
-        sendToGateway({ action: 'resume_stream' });
-        // Enforce the specific tab's dedicated mode on the gateway
-        sendToGateway({ action: 'set_mode', mode: activeMode });
-        if (activeMode === 'skeleton') {
+        const ch = getViewerChannel(activeMode);
+        sendToGateway({
+            action: 'subscribe_stream',
+            channel: ch,
+            deviceId: targetDeviceId || null
+        });
+        if (activeMode === 'camera') {
+            sendToGateway({ action: 'start_camera', front: currentFacingFront });
+        } else if (activeMode === 'skeleton') {
+            sendToGateway({ action: 'set_screen_mode', mode: 'skeleton' });
             sendToGateway({ action: 'get_skeleton_tree' });
+        } else {
+            sendToGateway({ action: 'start_screen', mode: activeMode });
         }
     };
 
     ws.onmessage = (event) => {
         if (event.data instanceof ArrayBuffer) {
-            if (activeMode === 'video' || activeMode === 'camera' || activeMode === 'silent') {
-                renderVideoFrame(event.data);
+            if (!isStreamRunning) return;
+            const expectedCh = getViewerChannel(activeMode);
+            if (expectedCh === 'none') return;
+            const jpegBuffer = extractViewerChannelFrame(event.data, expectedCh);
+            if (jpegBuffer) {
+                renderVideoFrame(jpegBuffer);
             }
             return;
         }
@@ -281,6 +327,10 @@ function initWebSocket() {
                         }
                     }
                 }
+            }
+
+            if (targetDeviceId && msg.deviceId && msg.deviceId !== targetDeviceId && msg.type !== 'fleet_update') {
+                return;
             }
 
             if (msg.type === 'initial_state' || msg.type === 'status_change') {
@@ -392,6 +442,8 @@ function initWebSocket() {
                 isViewerBlackoutActive = !!msg.enabled;
                 updateViewerBlackoutUI();
             } else if (msg.type === 'stream_error') {
+                if (activeMode === 'camera' && msg.channel === 'screen') return;
+                if (activeMode !== 'camera' && msg.channel === 'camera') return;
                 const title = activeMode === 'camera' ? 'Camera Error' : (activeMode === 'silent' ? 'Silent Stream Notice' : 'Stream Notice');
                 if (pausedOverlayTitle) pausedOverlayTitle.textContent = title;
                 if (pausedOverlayDesc) pausedOverlayDesc.textContent = msg.message || 'Stream unavailable';
@@ -433,11 +485,14 @@ function initWebSocket() {
 
 function sendToGateway(payload) {
     if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify(payload));
+        const outbound = (targetDeviceId && !payload.deviceId)
+            ? { ...payload, deviceId: targetDeviceId }
+            : payload;
+        ws.send(JSON.stringify(outbound));
     }
 }
 
-// Dedicated Stream Start / Stop Control (Conserves Phone Battery & CPU)
+// Dedicated Stream Start / Stop Control (Isolated per channel: screen vs camera)
 function setStreamRunning(running) {
     isStreamRunning = running;
     const modeName = activeMode === 'silent' ? 'Silent Screen' : (activeMode === 'camera' ? 'Camera' : (activeMode === 'video' ? 'Video' : 'Skeleton'));
@@ -448,8 +503,15 @@ function setStreamRunning(running) {
         if (btnToggleStream) btnToggleStream.classList.remove('paused');
         if (popoutPausedOverlay) popoutPausedOverlay.style.display = 'none';
 
-        if (activeMode === 'video' || activeMode === 'camera' || activeMode === 'silent') {
-            sendToGateway({ action: 'resume_stream' });
+        sendToGateway({
+            action: 'subscribe_stream',
+            channel: getViewerChannel(activeMode),
+            deviceId: targetDeviceId || null
+        });
+        if (activeMode === 'camera') {
+            sendToGateway({ action: 'start_camera', front: currentFacingFront });
+        } else if (activeMode === 'video' || activeMode === 'silent') {
+            sendToGateway({ action: 'resume_screen', mode: activeMode });
         } else {
             sendToGateway({ action: 'get_skeleton_tree' });
             if (currentSkeletonTree) {
@@ -462,8 +524,15 @@ function setStreamRunning(running) {
         if (btnToggleStream) btnToggleStream.classList.add('paused');
         if (popoutPausedOverlay) popoutPausedOverlay.style.display = 'flex';
 
-        if (activeMode === 'video' || activeMode === 'camera' || activeMode === 'silent') {
-            sendToGateway({ action: 'pause_stream' });
+        sendToGateway({
+            action: 'subscribe_stream',
+            channel: 'none',
+            deviceId: targetDeviceId || null
+        });
+        if (activeMode === 'camera') {
+            sendToGateway({ action: 'stop_camera' });
+        } else if (activeMode === 'video' || activeMode === 'silent') {
+            sendToGateway({ action: 'pause_screen' });
         } else {
             // Clear canvas when skeleton stream paused
             ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -898,6 +967,14 @@ let mouseDownClientX = 0;
 let mouseDownClientY = 0;
 let dragStartCoords = null;
 
+window.viewerGestureOverlay = window.IntegGestureOverlay
+    ? window.IntegGestureOverlay.attach({
+        stageEl: viewport,
+        theme: 'thunder-yellow-solar',
+        isEnabled: () => typeof activeMode === 'undefined' || activeMode !== 'camera'
+    })
+    : null;
+
 viewport.addEventListener('mousedown', (e) => {
     if (activeMode === 'camera') return; // Suppress touch injection in camera mode
     isMouseDown = true;
@@ -1066,11 +1143,6 @@ setInterval(updatePopoutClock, 5000);
 updatePopoutClock();
 
 // Screen Recording Control (PC-Side Direct MKV Engine)
-let isRecording = false;
-let lastRecordedFilename = '';
-let lastRecordedFilePath = '';
-let viewerSkeletonCaptureTimer = null;
-
 function startViewerSkeletonCapture() {
     if (viewerSkeletonCaptureTimer) clearInterval(viewerSkeletonCaptureTimer);
     viewerSkeletonCaptureTimer = setInterval(() => {
@@ -1131,12 +1203,14 @@ function updateRecordingUI(recording) {
 }
 
 function startRecording() {
-    sendToGateway({ action: 'start_recording' });
+    sendToGateway({ action: 'start_recording', deviceId: targetDeviceId || null });
 }
 
 function stopRecording() {
-    sendToGateway({ action: 'stop_recording' });
+    sendToGateway({ action: 'stop_recording', deviceId: targetDeviceId || null });
 }
+
+let recToastHideTimer = null;
 
 function showRecordingToast(filename, sizeMb, filePath) {
     const toast = document.getElementById('recToast');
@@ -1147,7 +1221,7 @@ function showRecordingToast(filename, sizeMb, filePath) {
     const btnClose = document.getElementById('btnRecToastClose');
 
     if (toastTitle) toastTitle.textContent = 'Recording Saved (MKV)';
-    if (toastDesc) toastDesc.textContent = `${filename} (${sizeMb}) saved to PC recordings.`;
+    if (toastDesc) toastDesc.textContent = `${filename} (${sizeMb})`;
 
     if (btnOpenFolder) {
         btnOpenFolder.onclick = () => {
@@ -1173,16 +1247,18 @@ function showRecordingToast(filename, sizeMb, filePath) {
 
     if (btnClose) {
         btnClose.onclick = () => {
+            if (recToastHideTimer) clearTimeout(recToastHideTimer);
             if (toast) toast.style.display = 'none';
         };
     }
 
     if (toast) {
+        if (recToastHideTimer) clearTimeout(recToastHideTimer);
         toast.style.display = 'flex';
         if (window.lucide && typeof window.lucide.createIcons === 'function') {
             window.lucide.createIcons();
         }
-        setTimeout(() => {
+        recToastHideTimer = setTimeout(() => {
             if (toast) toast.style.display = 'none';
         }, 12000);
     }

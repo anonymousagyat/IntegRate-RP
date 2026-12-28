@@ -21,11 +21,11 @@
   <a href="https://github.com/anonymousagyat/IntegRate-RP/releases/latest">
     <img src="https://img.shields.io/github/v/release/anonymousagyat/IntegRate-RP?style=for-the-badge&logo=github&logoColor=F59E0B&label=Release&labelColor=090A0E&color=C88A58" alt="Latest Release" />
   </a>
-  <a href="https://github.com/anonymousagyat/IntegRate-RP/releases/download/v2.1.0/IntegRate-RP-Android-v2.1.0.apk">
-    <img src="https://img.shields.io/badge/Android_APK-v2.1.0-F59E0B?style=for-the-badge&logo=android&logoColor=F59E0B&labelColor=090A0E" alt="Download Android APK" />
+  <a href="https://github.com/anonymousagyat/IntegRate-RP/releases/download/v2.2.0/IntegRate-RP-Android-v2.2.0.apk">
+    <img src="https://img.shields.io/badge/Android_APK-v2.2.0-F59E0B?style=for-the-badge&logo=android&logoColor=F59E0B&labelColor=090A0E" alt="Download Android APK" />
   </a>
-  <a href="https://github.com/anonymousagyat/IntegRate-RP/releases/download/v2.1.0/IntegRate-RP-PC-Controller-v2.1.0.zip">
-    <img src="https://img.shields.io/badge/PC_Gateway-v2.1.0_ZIP-C4B5FD?style=for-the-badge&logo=nodedotjs&logoColor=C4B5FD&labelColor=090A0E" alt="Download PC Controller" />
+  <a href="https://github.com/anonymousagyat/IntegRate-RP/releases/download/v2.2.0/IntegRate-RP-PC-Controller-v2.2.0.zip">
+    <img src="https://img.shields.io/badge/PC_Gateway-v2.2.0_ZIP-C4B5FD?style=for-the-badge&logo=nodedotjs&logoColor=C4B5FD&labelColor=090A0E" alt="Download PC Controller" />
   </a>
   <br />
   <img src="https://img.shields.io/badge/Node.js-20%2B%20%C2%B7%20Express-334155?style=for-the-badge&logo=nodedotjs&logoColor=white&labelColor=090A0E" alt="Node.js 20+" />
@@ -54,6 +54,9 @@
 > Your **PC** runs the full gateway and web console on port `2018` (`pc-controller/server.js`) — owning live frame rendering, server-side `.mkv`/`.wav` recording, file exploration, and fleet access control. Your **Android device** runs a lean background companion service on port `2019` (`com.integrate.app`) with zero bloated PC-monitoring UI on the phone.
 
 ---
+
+> [!NOTE]
+> **First-Run Pairing & Optional Dashboard Password:** On first launch, the PC Setup Wizard opens automatically without requiring a password until you configure `RP_DASHBOARD_PASSWORD` (env) or `dashboardPassword` in `pc-controller/config.json`. On Android, tap **PAIR WITH PC** and paste the Setup Config JSON (or enter the Server URL / 6-digit PIN). Self-builders can also prefill `integrate_pairing_pin`, `integrate_direct_url`, `integrate_signal_host`, and `integrate_firebase_db_host` in `android-app/app/src/main/res/values/strings.xml`.
 
 ## Visual Showcase
 

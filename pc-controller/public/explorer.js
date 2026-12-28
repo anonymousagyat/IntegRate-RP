@@ -125,6 +125,12 @@ function handleServerMessage(msg) {
             handleFileListResponse(msg.path, msg.files, msg.allFilesAccess);
             break;
 
+        case 'phone_file_upload_ack':
+            if (window.RpUploadHelper) {
+                window.RpUploadHelper.handleUploadAck(msg);
+            }
+            break;
+
         case 'phone_file_upload_status':
             handleUploadStatusResponse(msg);
             break;
@@ -539,6 +545,9 @@ function downloadFile(filePath, fileName, fileSize) {
 // Phone File Uploads (PC -> Phone)
 // -------------------------------------------------------------
 function handleUploadStatusResponse(msg) {
+    if (window.RpUploadHelper) {
+        window.RpUploadHelper.handleUploadStatus(msg);
+    }
     const upInfo = activePhoneUploads.get(msg.uploadId);
     if (upInfo && upInfo.item) {
         const statusEl = upInfo.item.querySelector('.dl-status');
@@ -567,7 +576,7 @@ function handleUploadStatusResponse(msg) {
     requestDirectory(currentPath);
 }
 
-function uploadFilesToPhone(fileList, targetDir) {
+async function uploadFilesToPhone(fileList, targetDir) {
     if (!fileList || fileList.length === 0) return;
     const destDir = targetDir || currentPath || '/storage/emulated/0/Download';
     const files = Array.from(fileList);
@@ -575,7 +584,7 @@ function uploadFilesToPhone(fileList, targetDir) {
     const drawer = document.getElementById('downloadDrawer');
     if (drawer) drawer.style.display = 'flex';
 
-    files.forEach(file => {
+    for (const file of files) {
         const uploadId = 'up_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7);
         activeTransfersCount++;
         const countEl = document.getElementById('countTransfers');
@@ -610,70 +619,45 @@ function uploadFilesToPhone(fileList, targetDir) {
             startTime: Date.now()
         });
 
-        // Send upload start signal
-        sendToGateway({
-            action: 'phone_file_upload_start',
-            uploadId,
-            fileName: file.name,
-            totalSize: file.size,
-            targetDir: destDir
-        });
-
-        // Read and stream in 32KB chunks
-        const CHUNK_SIZE = 32768; // 32KB
-        let offset = 0;
-
-        function readNextChunk() {
-            if (offset >= file.size) {
-                sendToGateway({
-                    action: 'phone_file_upload_complete',
-                    uploadId,
-                    fileName: file.name,
-                    targetDir: destDir
-                });
-                return;
-            }
-
-            const slice = file.slice(offset, offset + CHUNK_SIZE);
-            const reader = new FileReader();
-            reader.onload = function(e) {
-                const arrayBuffer = e.target.result;
-                const bytes = new Uint8Array(arrayBuffer);
-                let binary = '';
-                for (let i = 0; i < bytes.byteLength; i++) {
-                    binary += String.fromCharCode(bytes[i]);
-                }
-                const chunkBase64 = btoa(binary);
-
-                offset += bytes.byteLength;
-                const uploadInfo = activePhoneUploads.get(uploadId);
-                if (uploadInfo) {
-                    uploadInfo.uploadedBytes = offset;
-                    const percent = file.size > 0 ? Math.min(100, Math.round((offset / file.size) * 100)) : 100;
+        try {
+            await window.RpUploadHelper.uploadFile({
+                file,
+                uploadId,
+                targetDir: destDir,
+                deviceId: targetDeviceId || null,
+                getWs: () => ws,
+                onProgress: ({ ackedBytes, offset, totalSize, percent, phase }) => {
+                    const uploadInfo = activePhoneUploads.get(uploadId);
+                    if (!uploadInfo) return;
+                    const shownBytes = ackedBytes > 0 ? ackedBytes : offset;
+                    uploadInfo.uploadedBytes = shownBytes;
                     const statusEl = item.querySelector('.dl-status');
                     const barEl = item.querySelector('.dl-bar');
                     const bytesEl = item.querySelector('.dl-bytes');
-
-                    if (statusEl) statusEl.textContent = `Uploading ${percent}%`;
+                    if (statusEl) {
+                        statusEl.textContent = phase === 'verifying'
+                            ? 'Verifying...'
+                            : (phase === 'confirming' ? 'Confirming...' : `Uploading ${percent}%`);
+                    }
                     if (barEl) barEl.style.width = `${percent}%`;
-                    if (bytesEl) bytesEl.textContent = `${formatBytes(offset)} / ${formatBytes(file.size)}`;
+                    if (bytesEl) bytesEl.textContent = `${formatBytes(shownBytes)} / ${formatBytes(totalSize)}`;
                 }
-
-                sendToGateway({
-                    action: 'phone_file_upload_chunk',
-                    uploadId,
-                    offset,
-                    totalSize: file.size,
-                    chunk: chunkBase64
-                });
-
-                setTimeout(readNextChunk, 8);
-            };
-            reader.readAsArrayBuffer(slice);
+            });
+        } catch (err) {
+            if (activePhoneUploads.has(uploadId)) {
+                const statusEl = item.querySelector('.dl-status');
+                const barEl = item.querySelector('.dl-bar');
+                if (statusEl) {
+                    statusEl.textContent = 'Failed: ' + (err.message || 'Upload failed');
+                    statusEl.style.color = '#F87171';
+                }
+                if (barEl) {
+                    barEl.style.background = '#EF4444';
+                }
+                activePhoneUploads.delete(uploadId);
+            }
         }
-
-        readNextChunk();
-    });
+    }
 }
 
 function setupEventListeners() {

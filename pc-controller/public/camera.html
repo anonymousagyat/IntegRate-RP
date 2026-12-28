@@ -400,35 +400,62 @@
             margin: 0 2px;
         }
 
-        /* Snapshot Toast */
+        /* Obsidian Gem Snapshot Toast */
         .toast-banner {
+            --t-ink: #34D399;
+            --t-soft: rgba(52, 211, 153, 0.14);
+            --t-ring: rgba(52, 211, 153, 0.28);
+            --t-glow: rgba(16, 185, 129, 0.15);
             position: fixed;
             bottom: 24px;
             right: 24px;
-            background: var(--surface-card);
-            border: 1px solid var(--border-highlight);
-            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6);
-            border-radius: 12px;
-            padding: 12px 18px;
+            background:
+                radial-gradient(110% 95% at 0% 0%, var(--t-glow) 0%, rgba(18, 20, 29, 0) 60%),
+                #12141D;
+            border: 1px solid rgba(255, 255, 255, 0.085);
+            box-shadow:
+                inset 0 1px 0 rgba(255, 255, 255, 0.075),
+                0 12px 28px -6px rgba(0, 0, 0, 0.62);
+            border-radius: 11px;
+            padding: 10px 12px;
             display: flex;
             align-items: center;
-            gap: 12px;
-            font-size: 13px;
+            gap: 11px;
+            max-width: 350px;
+            font-size: 12.5px;
             font-weight: 500;
-            color: var(--text-main);
+            color: #F3F5F9;
             z-index: 200;
-            transform: translateY(100px);
+            transform: translateY(10px) scale(0.98);
             opacity: 0;
-            transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+            pointer-events: none;
+            transition: opacity 0.2s cubic-bezier(0.22, 1, 0.36, 1), transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
         }
 
         .toast-banner.show {
-            transform: translateY(0);
+            transform: translateY(0) scale(1);
             opacity: 1;
+            pointer-events: auto;
         }
 
-        .toast-icon {
-            color: var(--emerald-live);
+        .toast-banner.is-error {
+            --t-ink: #F87171;
+            --t-soft: rgba(248, 113, 113, 0.14);
+            --t-ring: rgba(248, 113, 113, 0.28);
+            --t-glow: rgba(239, 68, 68, 0.16);
+        }
+
+        .toast-icon-box {
+            width: 24px;
+            height: 24px;
+            border-radius: 7px;
+            background: var(--t-soft);
+            border: 1px solid var(--t-ring);
+            color: var(--t-ink);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
         }
     </style>
 </head>
@@ -544,7 +571,7 @@
 
     <!-- Snapshot Notification Toast -->
     <div id="toastBanner" class="toast-banner">
-        <i data-lucide="check-circle" class="toast-icon ui-icon-sm"></i>
+        <div class="toast-icon-box"><i id="toastBannerIcon" data-lucide="check" style="width: 13px; height: 13px; stroke-width: 2.25;"></i></div>
         <span id="toastMessage">Snapshot saved successfully!</span>
     </div>
 
