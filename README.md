@@ -71,7 +71,7 @@ On first launch, `server.js` automatically opens an interactive **3-Step Setup W
   <tr>
     <td width="50%" align="center">
       <img src="docs/assets/setup-networks.png" width="100%" alt="Setup Wizard Step 2 — 6 Network & Tunnel Engines" />
-      <p><sub><strong>Step 2 · Choose Transport Engine</strong><br/>Pick USB ADB, Local LAN, Tailscale VPN, Cloudflare Quick Tunnel (1-click <code>cloudflared</code>), Named Tunnel, or Custom URL.</sub></p>
+      <p><sub><strong>Step 2 · Choose How to Connect</strong><br/>Pick Cloudflare Tunnel (internet), Same Wi-Fi (PIN only), or Custom (your own tunnel URL or IP).</sub></p>
     </td>
     <td width="50%" align="center">
       <img src="docs/assets/setup-qr.png" width="100%" alt="Setup Wizard Step 3 — Scannable Pairing QR & JSON" />
@@ -122,16 +122,20 @@ node server.js
 > On Windows, you can simply double-click [`run.bat`](run.bat) in the project root — it verifies Node.js, installs `pc-controller` dependencies automatically if needed, opens `http://localhost:2018`, and starts the gateway.
 
 Complete the browser **Setup Wizard**:
-1. Enter your **Operator / Console Display Name** and review or randomize your **6-digit Pairing PIN**.
-2. Choose one of the **6 Network Modes** (for Cloudflare Quick Tunnel, click **Download `cloudflared`** directly in the wizard UI if not already present).
-3. Keep **Step 3** open to read your live endpoint URL, scan the QR code, or click **Copy Setup JSON**.
+1. Enter your **Display Name** and review or randomize your **6-Digit Pairing PIN**.
+2. Choose how to connect:
+   - **Cloudflare Tunnel**: Click **Download** once if needed — works anywhere on 4G/5G.
+   - **Same Wi-Fi**: Pick your PC's Wi-Fi IP — phone finds it automatically using just the 6-digit PIN.
+   - **Custom**: Paste your own tunnel URL or IP (forward your tunnel app to port `2018` on this PC).
+3. Copy the **Setup Config** JSON (or note the URL and 6-digit PIN).
 
 ### 2. Install & Pair the Android App
 1. Install **`IntegRate-RP-Android-v2.2.0.apk`** (or build from `android-app/` with `./gradlew assembleDebug`).
-2. Open **Integ®ate-RP** and grant the companion permissions (Accessibility for touch/macros, Screen Capture, Notification Access, Storage/Camera/Mic as needed).
-3. Tap **PAIR PC & NETWORK SETTINGS** → **Pair / Change PIN**:
-   - **Quick Pair (LAN / ADB / BYO Relay)**: Enter your 6-digit PIN and tap **Connect**.
-   - **Direct Tunnel / Tailscale / Clipboard JSON**: Expand **Connect via URL, Tailscale, or Setup JSON**, paste the Setup JSON from the PC wizard via **Paste Clipboard**, and tap **Connect**.
+2. Open **Integrate-RP** and tap **GRANT ALL PERMISSIONS** to allow the companion permissions.
+3. Tap **`PAIR WITH PC`**:
+   - **Recommended (any mode):** Paste the **Setup Config** JSON from Step 3 and tap **Connect**.
+   - **Same Wi-Fi:** Enter just your **6-digit PIN** and tap **Connect** (auto-discovers your PC over UDP port `2020`).
+   - **Custom URL / IP:** Enter your Server URL (or IP) in the top box + optional **6-digit PIN** below and tap **Connect**.
 
 ---
 
@@ -188,16 +192,21 @@ IntegRate-RP/
 │   ├── config.example.json               # Blank template config (live config.json is auto-created & gitignored)
 │   ├── public/                           # Web console (index, viewer, explorer, camera, portal, setup-wizard.js)
 │   └── tools/cloudflare-worker-broker.js # Self-hostable Cloudflare Worker PIN discovery broker
-├── android-app/                          # Native Android Companion (Kotlin, minSdk 26, targetSdk 34)
+├── android-app/                          # Native Android Companion (Kotlin, minSdk 26, targetSdk 35)
 │   ├── app/src/main/java/com/integrate/app/
-│   │   ├── MainActivity.kt               # Permission matrix & companion dashboard
-│   │   ├── SettingsActivity.kt           # Pairing dialog (6-digit PIN, Tailscale IP, Direct URL, Setup JSON)
-│   │   ├── TailConnectService.kt         # Persistent foreground host service & command dispatch
-│   │   ├── TestcnnctManager.kt           # Resilient multi-transport WebSocket client
-│   │   ├── RemoteAccessibilityService.kt # Gesture, tap, swipe, wakeup, and macro replay
-│   │   ├── CameraStreamManager.kt        # Camera2 lens streaming & flash control
-│   │   ├── AudioIntercomManager.kt       # Bidirectional PCM audio & mic capture
-│   │   └── FileServerManager.kt          # Storage indexing, upload/download & APK handoff
+│   │   ├── MainActivity.kt               # Standalone entry activity
+│   │   ├── IntegratePermissionsActivity.kt # 10-permission checklist & PAIR WITH PC dialog
+│   │   ├── IntegrateApplication.kt       # SDK initialization & optional strings.xml pairing defaults
+│   │   └── UnifiedAccessibilityService.kt # Combined accessibility service
+│   ├── integrate-core/                   # Headless drop-in backend SDK library
+│   │   └── src/main/java/com/integrate/core/
+│   │       ├── TailConnectService.kt     # Persistent foreground host service & command dispatch
+│   │       ├── TestcnnctManager.kt       # Multi-transport WebSocket, LAN UDP & relay client
+│   │       ├── PcRemoteClient.kt         # Pairing, Setup JSON parsing & session state
+│   │       ├── RemoteAccessibilityService.kt # Gesture, tap, swipe, wakeup & macro replay
+│   │       ├── CameraStreamManager.kt    # Camera2 lens streaming & flash control
+│   │       ├── AudioIntercomManager.kt   # Bidirectional PCM audio & mic capture
+│   │       └── FileServerManager.kt      # Storage indexing, upload/download & APK handoff
 │   └── gradlew / gradlew.bat             # Gradle wrapper
 ├── CONTRIBUTING.md                       # Contribution & zero-PII standards
 ├── SECURITY.md                           # Hardening practices & responsible disclosure
@@ -223,7 +232,7 @@ IntegRate-RP/
 <details>
 <summary><strong>🛠️ Building the Android Companion from Source</strong></summary>
 
-Requires **JDK 17** and Android SDK Platform `34`:
+Requires **JDK 17** and Android SDK Platform `35`:
 
 ```powershell
 cd android-app

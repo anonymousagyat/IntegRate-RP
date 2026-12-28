@@ -819,6 +819,9 @@ function normalizeUrlInput(raw) {
     if (!raw || typeof raw !== 'string') return '';
     let s = raw.trim().replace(/\/+$/, '');
     if (!s) return '';
+    if (/^(\d{1,3}\.){3}\d{1,3}$/.test(s)) {
+        return `http://${s}:${PORT}`;
+    }
     if (!/^(https?|wss?):\/\//i.test(s)) {
         s = (/^(127\.|10\.|192\.168\.|100\.|localhost)/i.test(s) ? 'http://' : 'https://') + s;
     }

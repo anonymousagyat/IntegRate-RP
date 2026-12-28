@@ -5,42 +5,28 @@
 (function () {
     const MODE_META = {
         cloudflare_quick: {
-            label: 'Cloudflare Quick Tunnel',
-            short: 'Cloudflare WAN',
-            badge: 'Zero Account • WAN',
-            desc: 'Free temporary HTTPS/WSS URL (*.trycloudflare.com). Works across any Wi-Fi or 4G/5G without port forwarding.'
-        },
-        tailscale: {
-            label: 'Tailscale / Mesh VPN',
-            short: 'Tailscale VPN',
-            badge: 'Private Static IP',
-            desc: 'Direct encrypted WireGuard mesh IP (100.x.y.z) or MagicDNS hostname across any network. Zero public exposure.'
+            label: 'Cloudflare Tunnel',
+            short: 'Cloudflare',
+            badge: 'Free',
+            desc: 'Works anywhere on 4G/5G.'
         },
         lan: {
-            label: 'Local Wi-Fi / LAN Only',
-            short: 'Local LAN',
-            badge: '<15ms • Offline',
-            desc: 'Same Wi-Fi router via direct LAN IP + UDP beacon (port 2020). Zero cloud traffic or external accounts.'
-        },
-        cloudflare_named: {
-            label: 'Cloudflare Named Tunnel',
-            short: 'CF Named Tunnel',
-            badge: 'Permanent Domain',
-            desc: 'Your own Cloudflare domain (e.g. https://rp.example.com) using a Cloudflared Tunnel Token. Never changes URL.'
+            label: 'Same Wi-Fi',
+            short: 'Same Wi-Fi',
+            badge: 'Local',
+            desc: 'Same router. PIN only.'
         },
         custom_url: {
-            label: 'Custom URL / 3rd-Party Tunnel',
-            short: 'Custom Tunnel',
-            badge: 'ngrok / Bore / DDNS',
-            desc: 'Bring your own public endpoint (ngrok, Bore, localtunnel, Tailscale Funnel, SSH -R, or router port-forward).'
-        },
-        usb_adb: {
-            label: 'USB Cable Only (ADB)',
-            short: 'USB ADB (<1ms)',
-            badge: 'Wired Loopback',
-            desc: 'Zero wireless dependency. Connects via ADB reverse loopback (127.0.0.1:2018) over USB debugging cable.'
+            label: 'Custom',
+            short: 'Custom',
+            badge: 'URL / IP',
+            desc: 'Your tunnel link or IP.'
         }
     };
+
+    function normalizeVisibleMode(mode) {
+        return MODE_META[mode] ? mode : 'custom_url';
+    }
 
     let currentState = null;
     let activeStep = 0; // 0 = Profile, 1 = Network, 2 = Pair & QR
@@ -59,11 +45,11 @@
     }
 
     function getModeLabel(mode) {
-        return (MODE_META[mode] && MODE_META[mode].label) || 'Cloudflare Quick Tunnel';
+        return (MODE_META[mode] && MODE_META[mode].label) || (mode === 'lan' ? 'Same Wi-Fi' : mode === 'cloudflare_quick' ? 'Cloudflare Tunnel' : 'Custom');
     }
 
     function getModeShortLabel(mode) {
-        return (MODE_META[mode] && MODE_META[mode].short) || 'WAN Tunnel';
+        return (MODE_META[mode] && MODE_META[mode].short) || (mode === 'lan' ? 'Same Wi-Fi' : mode === 'cloudflare_quick' ? 'Cloudflare' : 'Custom');
     }
 
     function computeInitials(name) {
@@ -83,19 +69,12 @@
     }
 
     function getSelectedModeUrlHint(state, mode) {
-        const nets = (state && state.detectedNetwork) || { lan: [], tailscale: [], vpn: [] };
-        if (mode === 'tailscale') {
-            const ip = (document.getElementById('setupTailscaleHost')?.value || state?.tailscaleHost || nets.tailscale?.[0]?.ip || nets.vpn?.[0]?.ip || '').trim();
-            return ip ? (/^https?:\/\//i.test(ip) ? ip : `http://${ip}:${state?.port || 2018}`) : '';
-        }
+        const nets = (state && state.detectedNetwork) || { lan: [] };
         if (mode === 'lan') {
             const ip = (document.getElementById('setupLanIp')?.value || state?.lanIpOverride || nets.lan?.[0]?.ip || '').trim();
             return ip ? `http://${ip}:${state?.port || 2018}` : '';
         }
-        if (mode === 'usb_adb') {
-            return `http://127.0.0.1:${state?.port || 2018}`;
-        }
-        if (mode === 'cloudflare_named' || mode === 'custom_url') {
+        if (mode === 'custom_url') {
             return (document.getElementById('setupCustomUrl')?.value || state?.customPublicUrl || '').trim();
         }
         return state?.activeTunnelUrl || '';
@@ -104,7 +83,7 @@
     function applyStateToDashboard(state) {
         if (!state) return;
         currentState = state;
-        selectedMode = state.networkMode || 'cloudflare_quick';
+        selectedMode = normalizeVisibleMode(state.networkMode || 'cloudflare_quick');
         window.currentSetupState = state;
         if (state.pairingPin && state.pairingPin !== '******') {
             window.currentPairingPin = state.pairingPin;
@@ -179,8 +158,6 @@
             const titleEl = document.getElementById('setupControllerTitle');
             const pinEl = document.getElementById('setupPairingPin');
             const customUrlEl = document.getElementById('setupCustomUrl');
-            const cfTokenEl = document.getElementById('setupCfTunnelToken');
-            const tsHostEl = document.getElementById('setupTailscaleHost');
             const lanIpEl = document.getElementById('setupLanIp');
             const sigHostEl = document.getElementById('setupSignalHost');
             const fbHostEl = document.getElementById('setupFirebaseHost');
@@ -188,14 +165,7 @@
             if (ownerEl) ownerEl.value = state.ownerName || '';
             if (titleEl) titleEl.value = state.controllerTitle || 'Integ®ate-RP';
             if (pinEl) pinEl.value = (state.pairingPin && state.pairingPin !== '******') ? state.pairingPin : '';
-            if (customUrlEl) customUrlEl.value = state.customPublicUrl || '';
-            if (cfTokenEl) {
-                cfTokenEl.value = '';
-                cfTokenEl.placeholder = state.hasCloudflareTunnelToken ? 'Saved token stored (leave blank to keep)' : 'eyJhIjoi... (from Cloudflare Zero Trust)';
-            }
-            if (tsHostEl) {
-                tsHostEl.value = state.tailscaleHost || state.detectedNetwork?.tailscale?.[0]?.ip || state.detectedNetwork?.vpn?.[0]?.ip || '';
-            }
+            if (customUrlEl) customUrlEl.value = state.customPublicUrl || state.tailscaleHost || '';
             if (lanIpEl) {
                 lanIpEl.value = state.lanIpOverride || state.detectedNetwork?.lan?.[0]?.ip || '';
             }
@@ -212,28 +182,16 @@
 
     function renderDetectedIpChips() {
         const state = currentState || {};
-        const nets = state.detectedNetwork || { lan: [], tailscale: [], vpn: [] };
-
-        const tsBox = document.getElementById('setupDetectedTailscaleChips');
-        if (tsBox) {
-            const allVpn = [...(nets.tailscale || []), ...(nets.vpn || [])];
-            if (allVpn.length === 0) {
-                tsBox.innerHTML = '<span style="font-size:11px; color:#94A3B8;">No 100.x Tailscale or WireGuard/ZeroTier adapter detected on this PC yet — you can still type your IP or MagicDNS name.</span>';
-            } else {
-                tsBox.innerHTML = allVpn.map(item =>
-                    `<button type="button" class="setup-chip-btn" onclick="window.SetupWizard.pickHost('setupTailscaleHost','${esc(item.ip)}')">${esc(item.ip)} <span style="opacity:.65;">(${esc(item.name)})</span></button>`
-                ).join('');
-            }
-        }
+        const nets = state.detectedNetwork || { lan: [] };
 
         const lanBox = document.getElementById('setupDetectedLanChips');
         if (lanBox) {
             const lanList = nets.lan || [];
             if (lanList.length === 0) {
-                lanBox.innerHTML = '<span style="font-size:11px; color:#94A3B8;">No active LAN IPv4 adapters detected.</span>';
+                lanBox.innerHTML = '<span style="font-size:11px; color:#94A3B8;">No Wi-Fi IP detected.</span>';
             } else {
                 lanBox.innerHTML = lanList.map(item =>
-                    `<button type="button" class="setup-chip-btn" onclick="window.SetupWizard.pickHost('setupLanIp','${esc(item.ip)}')">${esc(item.ip)} <span style="opacity:.65;">(${esc(item.name)})</span></button>`
+                    `<button type="button" class="setup-chip-btn" onclick="window.SetupWizard.pickHost('setupLanIp','${esc(item.ip)}')">${esc(item.ip)}</button>`
                 ).join('');
             }
         }
@@ -244,22 +202,22 @@
         if (!box || !currentState) return;
         if (currentState.hasCloudflared) {
             box.innerHTML = `
-                <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; padding:10px 12px; border-radius:10px; background:rgba(16,185,129,0.08); border:1px solid rgba(16,185,129,0.28);">
-                    <div style="font-size:12px; color:#E2E8F0;">
-                        <strong style="color:#34D399;">cloudflared Ready</strong> (${esc(currentState.cloudflaredSource)})
-                        ${currentState.activeTunnelUrl ? `<div style="font-family:var(--font-mono); font-size:11px; color:#FBBF24; margin-top:3px;">${esc(currentState.activeTunnelUrl)}</div>` : '<div style="font-size:11px; color:#94A3B8; margin-top:2px;">Tunnel initializes when Cloudflare mode is active.</div>'}
+                <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; padding:10px 14px; border-radius:10px; background:rgba(16,185,129,0.08); border:1px solid rgba(16,185,129,0.24);">
+                    <div style="font-size:12px; color:#E2E8F0; min-width:0;">
+                        <strong style="color:#34D399;">Ready</strong>
+                        ${currentState.activeTunnelUrl ? `<span style="font-family:var(--font-mono); font-size:11.5px; color:#FBBF24; margin-left:8px; word-break:break-all;">${esc(currentState.activeTunnelUrl)}</span>` : '<span style="font-size:11.5px; color:#94A3B8; margin-left:8px;">Starts automatically on save.</span>'}
                     </div>
                 </div>
             `;
         } else {
             box.innerHTML = `
-                <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; padding:10px 12px; border-radius:10px; background:rgba(245,158,11,0.10); border:1px solid rgba(245,158,11,0.35);">
-                    <div style="font-size:12px; color:#FDE68A; flex:1 1 220px;">
-                        <strong>cloudflared binary not installed</strong>
-                        <div style="font-size:11px; color:#CBD5E1; margin-top:2px;">Download official Cloudflare binary (~55 MB) into <code style="color:#FBBF24;">pc-controller/tools/</code> or pick Tailscale / LAN.</div>
+                <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; padding:11px 14px; border-radius:10px; background:rgba(245,158,11,0.08); border:1px solid rgba(245,158,11,0.28);">
+                    <div style="font-size:12px; color:#E2E8F0; flex:1 1 200px;">
+                        <strong style="color:#FBBF24;">Cloudflare tool needed</strong>
+                        <div style="font-size:11px; color:#94A3B8; margin-top:2px;">One-time free download (~55 MB).</div>
                     </div>
                     <button type="button" class="setup-amber-btn" id="btnDownloadCloudflared" onclick="window.SetupWizard.downloadCloudflared()" ${isDownloadingCf ? 'disabled' : ''}>
-                        ${isDownloadingCf ? 'Downloading...' : 'Download cloudflared'}
+                        ${isDownloadingCf ? 'Downloading...' : 'Download'}
                     </button>
                 </div>
             `;
@@ -308,29 +266,15 @@
     }
 
     function toggleModeConfigSections() {
-        const showCloudflareBanner = (selectedMode === 'cloudflare_quick' || selectedMode === 'cloudflare_named');
         const cfBanner = document.getElementById('setupCloudflaredBanner');
-        const cfNamedGroup = document.getElementById('setupGroupCfNamed');
         const customUrlGroup = document.getElementById('setupGroupCustomUrl');
-        const tsGroup = document.getElementById('setupGroupTailscale');
         const lanGroup = document.getElementById('setupGroupLan');
-        const usbGroup = document.getElementById('setupGroupUsb');
         const relayGroup = document.getElementById('setupGroupRelayOptional');
 
-        if (cfBanner) cfBanner.style.display = showCloudflareBanner ? 'block' : 'none';
-        if (cfNamedGroup) cfNamedGroup.style.display = selectedMode === 'cloudflare_named' ? 'block' : 'none';
-        if (customUrlGroup) customUrlGroup.style.display = (selectedMode === 'custom_url' || selectedMode === 'cloudflare_named') ? 'block' : 'none';
-        if (tsGroup) tsGroup.style.display = selectedMode === 'tailscale' ? 'block' : 'none';
+        if (cfBanner) cfBanner.style.display = selectedMode === 'cloudflare_quick' ? 'block' : 'none';
+        if (customUrlGroup) customUrlGroup.style.display = selectedMode === 'custom_url' ? 'block' : 'none';
         if (lanGroup) lanGroup.style.display = selectedMode === 'lan' ? 'block' : 'none';
-        if (usbGroup) usbGroup.style.display = selectedMode === 'usb_adb' ? 'block' : 'none';
         if (relayGroup) relayGroup.style.display = (selectedMode === 'cloudflare_quick' || selectedMode === 'custom_url') ? 'block' : 'none';
-
-        const urlLbl = document.getElementById('setupCustomUrlLabel');
-        if (urlLbl) {
-            urlLbl.innerText = selectedMode === 'cloudflare_named'
-                ? 'Permanent Cloudflare Hostname (e.g. https://rp.yourdomain.com)'
-                : 'External Public URL (ngrok, Bore, localtunnel, SSH-R, or DDNS)';
-        }
     }
 
     function setStep(stepIdx) {
@@ -391,18 +335,13 @@
         }
 
         const customUrlVal = (document.getElementById('setupCustomUrl')?.value || '').trim();
-        const cfTokenVal = (document.getElementById('setupCfTunnelToken')?.value || '').trim();
-        const tsHostVal = (document.getElementById('setupTailscaleHost')?.value || '').trim();
         const lanIpVal = (document.getElementById('setupLanIp')?.value || '').trim();
         const signalHostVal = (document.getElementById('setupSignalHost')?.value || '').trim();
         const fbHostVal = (document.getElementById('setupFirebaseHost')?.value || '').trim();
 
-        if (selectedMode === 'cloudflare_named' && !cfTokenVal && !currentState?.hasCloudflareTunnelToken) {
-            notify('Tunnel Token Needed', 'Paste your Cloudflare Tunnel Token for Named Tunnel mode.', 'error');
-            return;
-        }
         if (selectedMode === 'custom_url' && !customUrlVal) {
-            notify('URL Needed', 'Enter your public ngrok / Bore / reverse-tunnel URL.', 'error');
+            notify('URL or IP Needed', 'Enter your tunnel URL or IP address.', 'error');
+            document.getElementById('setupCustomUrl')?.focus();
             return;
         }
 
@@ -412,14 +351,10 @@
             pairingPin,
             networkMode: selectedMode,
             customPublicUrl: customUrlVal,
-            tailscaleHost: tsHostVal,
             lanIpOverride: lanIpVal,
             signalHost: signalHostVal,
             firebaseDbHost: fbHostVal
         };
-        if (cfTokenVal) {
-            payload.cloudflareTunnelToken = cfTokenVal;
-        }
 
         isSavingSetup = true;
         const saveBtn = document.getElementById('btnSetupSaveApply');
@@ -618,36 +553,42 @@
             }
             .setup-mode-grid {
                 display: grid;
-                grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
-                gap: 10px;
+                grid-template-columns: repeat(3, minmax(0, 1fr));
+                gap: 12px;
             }
             .setup-mode-card {
                 background: #121521;
                 border: 1px solid rgba(255, 255, 255, 0.08);
-                border-radius: 11px;
-                padding: 12px;
+                border-radius: 12px;
+                padding: 16px 15px;
                 cursor: pointer;
                 text-align: left;
-                transition: border-color .15s, background .15s;
+                transition: border-color .16s ease, background .16s ease, transform .12s ease;
             }
             .setup-mode-card:hover {
                 border-color: rgba(245, 158, 11, 0.35);
                 background: #171B2B;
             }
             .setup-mode-card.active {
-                background: rgba(245, 158, 11, 0.11);
+                background: rgba(245, 158, 11, 0.10);
                 border-color: #F59E0B;
+                box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.25);
+            }
+            .setup-mode-card:focus-visible {
+                outline: 2px solid #F59E0B;
+                outline-offset: 2px;
             }
             .setup-mode-badge {
                 display: inline-block;
                 font-size: 10px;
                 font-weight: 700;
+                letter-spacing: 0.2px;
                 color: #C4B5FD;
-                background: rgba(139, 92, 246, 0.16);
-                border: 1px solid rgba(196, 181, 253, 0.28);
-                padding: 2px 7px;
+                background: rgba(139, 92, 246, 0.14);
+                border: 1px solid rgba(196, 181, 253, 0.24);
+                padding: 2px 8px;
                 border-radius: 999px;
-                margin-bottom: 6px;
+                margin-bottom: 10px;
             }
             .setup-subcard {
                 background: #111420;
@@ -703,6 +644,7 @@
                 flex-wrap: wrap;
             }
             @media (max-width: 640px) {
+                .setup-mode-grid { grid-template-columns: 1fr; }
                 .setup-pair-grid { grid-template-columns: 1fr !important; }
                 #setupWizardModal.app-modal-overlay { padding: 10px; }
                 .setup-header { padding: 14px 16px; }
@@ -717,8 +659,8 @@
         const modeCardsHtml = Object.entries(MODE_META).map(([id, m]) => `
             <button type="button" class="setup-mode-card" data-mode="${id}" onclick="window.SetupWizard.selectMode('${id}')">
                 <div class="setup-mode-badge">${esc(m.badge)}</div>
-                <div style="font-size:13px; font-weight:700; color:#FFF; margin-bottom:4px;">${esc(m.label)}</div>
-                <div style="font-size:11.5px; color:#94A3B8; line-height:1.45;">${esc(m.desc)}</div>
+                <div style="font-size:14px; font-weight:700; color:#FFF; margin-bottom:4px;">${esc(m.label)}</div>
+                <div style="font-size:12px; color:#94A3B8; line-height:1.4;">${esc(m.desc)}</div>
             </button>
         `).join('');
 
@@ -730,17 +672,17 @@
                         <div style="display:flex; align-items:center; gap:12px;">
                             <img src="/logo.png" alt="Logo" style="width:34px; height:34px; object-fit:contain;">
                             <div>
-                                <div style="font-size:16px; font-weight:700; color:#FFF;">Welcome to Integ®ate-RP Setup</div>
-                                <div style="font-size:11.5px; color:#94A3B8;">Personalize your profile, choose your network transport, and pair your phone</div>
+                                <div style="font-size:16px; font-weight:700; color:#FFF;">Integ®ate-RP Setup</div>
+                                <div style="font-size:12px; color:#94A3B8;">Set your name, choose how to connect, and pair your phone.</div>
                             </div>
                         </div>
                         <button type="button" class="setup-secondary-btn" onclick="window.SetupWizard.close()" style="padding:6px 10px;">Close</button>
                     </div>
 
                     <div class="setup-steps-bar">
-                        <button type="button" class="setup-step-pill active" id="setupStepPill0" onclick="window.SetupWizard.setStep(0)">1. Name &amp; Pairing PIN</button>
-                        <button type="button" class="setup-step-pill" id="setupStepPill1" onclick="window.SetupWizard.setStep(1)">2. Configure Network</button>
-                        <button type="button" class="setup-step-pill" id="setupStepPill2" onclick="window.SetupWizard.setStep(2)">3. Pair Android &amp; QR</button>
+                        <button type="button" class="setup-step-pill active" id="setupStepPill0" onclick="window.SetupWizard.setStep(0)">1. Profile</button>
+                        <button type="button" class="setup-step-pill" id="setupStepPill1" onclick="window.SetupWizard.setStep(1)">2. Network</button>
+                        <button type="button" class="setup-step-pill" id="setupStepPill2" onclick="window.SetupWizard.setStep(2)">3. Pair Phone</button>
                     </div>
 
                     <div class="setup-body">
@@ -773,58 +715,35 @@
 
                             <div id="setupCloudflaredBanner" style="display:none;"></div>
 
-                            <div class="setup-subcard" id="setupGroupTailscale" style="display:none;">
-                                <label class="setup-field-label" for="setupTailscaleHost">Tailscale / WireGuard IP or MagicDNS Hostname</label>
-                                <input type="text" id="setupTailscaleHost" class="setup-input" placeholder="100.x.y.z or my-pc.tailnet-abc.ts.net" style="font-family:var(--font-mono);">
-                                <div style="margin-top:8px;">
-                                    <div style="font-size:11px; color:#94A3B8; margin-bottom:5px;">Detected Tunnel Interfaces (click to select):</div>
-                                    <div id="setupDetectedTailscaleChips" style="display:flex; flex-wrap:wrap; gap:6px;"></div>
-                                </div>
-                            </div>
-
                             <div class="setup-subcard" id="setupGroupLan" style="display:none;">
-                                <label class="setup-field-label" for="setupLanIp">PC Local Wi-Fi / Ethernet IPv4</label>
+                                <label class="setup-field-label" for="setupLanIp">PC Wi-Fi IP</label>
                                 <input type="text" id="setupLanIp" class="setup-input" placeholder="192.168.1.50" style="font-family:var(--font-mono);">
-                                <div style="margin-top:8px;">
-                                    <div style="font-size:11px; color:#94A3B8; margin-bottom:5px;">Detected LAN Interfaces:</div>
-                                    <div id="setupDetectedLanChips" style="display:flex; flex-wrap:wrap; gap:6px;"></div>
-                                </div>
-                            </div>
-
-                            <div class="setup-subcard" id="setupGroupCfNamed" style="display:none;">
-                                <label class="setup-field-label" for="setupCfTunnelToken">Cloudflare Tunnel Token</label>
-                                <input type="password" id="setupCfTunnelToken" class="setup-input" placeholder="eyJhIjoi..." style="font-family:var(--font-mono);">
+                                <div id="setupDetectedLanChips" style="display:flex; flex-wrap:wrap; gap:6px; margin-top:8px;"></div>
                             </div>
 
                             <div class="setup-subcard" id="setupGroupCustomUrl" style="display:none;">
-                                <label class="setup-field-label" id="setupCustomUrlLabel" for="setupCustomUrl">External Public URL</label>
-                                <input type="text" id="setupCustomUrl" class="setup-input" placeholder="https://example.ngrok-free.app or https://rp.yourdomain.com" style="font-family:var(--font-mono);">
-                            </div>
-
-                            <div class="setup-subcard" id="setupGroupUsb" style="display:none;">
-                                <div style="font-size:12px; color:#E2E8F0; line-height:1.5;">
-                                    <strong>USB Debugging Mode:</strong> Enable <em>USB Debugging</em> on your Android phone and plug in a USB cable. Server automatically runs <code style="color:#FBBF24;">adb reverse tcp:2018 tcp:2018</code> every 15s so the phone reaches <code style="color:#FBBF24;">http://127.0.0.1:2018</code> with &lt;1ms latency.
-                                </div>
+                                <label class="setup-field-label" for="setupCustomUrl">Tunnel URL or IP</label>
+                                <input type="text" id="setupCustomUrl" class="setup-input" placeholder="https://your-tunnel.com or 192.168.1.50" style="font-family:var(--font-mono);">
+                                <div style="font-size:11.5px; color:#94A3B8; margin-top:7px;">Forward your tunnel app to this PC on port <code style="color:#FBBF24;">2018</code>.</div>
                             </div>
 
                             <details class="setup-subcard" id="setupGroupRelayOptional" style="display:none;">
-                                <summary style="cursor:pointer; font-size:12px; font-weight:600; color:#C4B5FD;">Optional: Own Cloudflare Worker / Firebase RTDB Matchmaker (for 6-digit PIN auto-discovery across changing URLs)</summary>
+                                <summary style="cursor:pointer; font-size:11.5px; font-weight:600; color:#94A3B8;">Optional: Auto-reconnect relay</summary>
                                 <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap:10px; margin-top:10px;">
                                     <div>
-                                        <label class="setup-field-label" for="setupSignalHost">Cloudflare Worker Host</label>
-                                        <input type="text" id="setupSignalHost" class="setup-input" placeholder="my-broker.myname.workers.dev" style="font-family:var(--font-mono);">
+                                        <label class="setup-field-label" for="setupSignalHost">Worker Host</label>
+                                        <input type="text" id="setupSignalHost" class="setup-input" placeholder="my-broker.workers.dev" style="font-family:var(--font-mono);">
                                     </div>
                                     <div>
-                                        <label class="setup-field-label" for="setupFirebaseHost">Firebase RTDB Host</label>
-                                        <input type="text" id="setupFirebaseHost" class="setup-input" placeholder="my-project-default-rtdb.firebaseio.com" style="font-family:var(--font-mono);">
+                                        <label class="setup-field-label" for="setupFirebaseHost">Firebase Host</label>
+                                        <input type="text" id="setupFirebaseHost" class="setup-input" placeholder="my-app-default-rtdb.firebaseio.com" style="font-family:var(--font-mono);">
                                     </div>
                                 </div>
-                                <div style="font-size:11px; color:#94A3B8; margin-top:8px;">Leave blank if pairing via QR Code, Direct Tunnel URL, Tailscale, or LAN/USB. Deploy <code style="color:#FBBF24;">pc-controller/tools/cloudflare-worker-broker.js</code> to use your own broker.</div>
                             </details>
 
                             <div style="display:flex; justify-content:space-between; gap:10px; margin-top:6px;">
                                 <button type="button" class="setup-secondary-btn" onclick="window.SetupWizard.setStep(0)">← Back</button>
-                                <button type="button" class="setup-amber-btn" id="btnSetupSaveApply" onclick="window.SetupWizard.saveSetupAndContinue(true)">Save &amp; Generate Pairing QR →</button>
+                                <button type="button" class="setup-amber-btn" id="btnSetupSaveApply" onclick="window.SetupWizard.saveSetupAndContinue(true)">Save &amp; Pair →</button>
                             </div>
                         </div>
 
@@ -850,8 +769,8 @@
                                             <button type="button" class="setup-amber-btn" onclick="window.SetupWizard.copyPairPayload()">Copy</button>
                                         </div>
                                     </div>
-                                    <div style="font-size:11px; color:#94A3B8; line-height:1.45;">
-                                        Open <strong>Integ®ate-RP</strong> on Android → tap <strong>PAIR WITH PC</strong> and paste this config JSON (or enter URL + 6-digit PIN).
+                                    <div style="font-size:11.5px; color:#94A3B8; line-height:1.45;">
+                                        Open <strong>Integ®ate-RP</strong> on Android → tap <strong>PAIR WITH PC</strong> and paste this config.
                                     </div>
                                 </div>
                             </div>
