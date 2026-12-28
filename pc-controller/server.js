@@ -1381,6 +1381,7 @@ let lastPublishedTime = 0;
 let lastPublishedUrl = null;
 
 function publishTunnelToBroker(force = false) {
+    if (phoneConfig.networkMode === 'lan' || phoneConfig.networkMode === 'usb_adb') return;
     const effectiveUrl = activeTunnelUrl || ((phoneConfig.networkMode === 'cloudflare_named' || phoneConfig.networkMode === 'custom_url' || phoneConfig.networkMode === 'tailscale') ? getEffectiveConnectUrl() : '');
     if (!effectiveUrl) return;
     if (!getFirebaseDbHost() && !getSignalHost()) return;
@@ -1859,6 +1860,11 @@ function initSignaling() {
                 measureAllConnectedDevicesRtt({ maxAgeMs: 8500 });
             }
         }, 10000);
+    }
+
+    if (phoneConfig.networkMode === 'lan' || phoneConfig.networkMode === 'usb_adb') {
+        console.log(`[Integ®ate-RP] Standby PIN: ${phoneConfig.pairingPin} | Local ${phoneConfig.networkMode === 'lan' ? 'Wi-Fi UDP' : 'USB ADB'} mode active (relay disabled).`);
+        return;
     }
 
     const signalHost = getSignalHost();

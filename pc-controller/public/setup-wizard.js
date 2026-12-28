@@ -741,19 +741,19 @@
                                 <div style="font-size:11.5px; color:#94A3B8; margin-top:7px;">Forward your tunnel app to this PC on port <code style="color:#FBBF24;">2018</code>.</div>
                             </div>
 
-                            <details class="setup-subcard" id="setupGroupRelayOptional" style="display:none;">
-                                <summary style="cursor:pointer; font-size:11.5px; font-weight:600; color:#94A3B8;">Optional: Auto-reconnect relay</summary>
-                                <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap:10px; margin-top:10px;">
-                                    <div>
-                                        <label class="setup-field-label" for="setupSignalHost">Worker Host</label>
-                                        <input type="text" id="setupSignalHost" class="setup-input" placeholder="my-broker.workers.dev" style="font-family:var(--font-mono);">
-                                    </div>
+                            <div class="setup-subcard" id="setupGroupRelayOptional" style="display:none;">
+                                <div style="font-size:12px; font-weight:700; color:#FBBF24; margin-bottom:10px;">Recommended: Auto-reconnect relay</div>
+                                <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap:10px;">
                                     <div>
                                         <label class="setup-field-label" for="setupFirebaseHost">Firebase Host</label>
                                         <input type="text" id="setupFirebaseHost" class="setup-input" placeholder="my-app-default-rtdb.firebaseio.com" style="font-family:var(--font-mono);">
                                     </div>
+                                    <div>
+                                        <label class="setup-field-label" for="setupSignalHost">Worker Host (optional)</label>
+                                        <input type="text" id="setupSignalHost" class="setup-input" placeholder="my-broker.workers.dev" style="font-family:var(--font-mono);">
+                                    </div>
                                 </div>
-                            </details>
+                            </div>
 
                             <div style="display:flex; justify-content:space-between; gap:10px; margin-top:6px;">
                                 <button type="button" class="setup-secondary-btn" onclick="window.SetupWizard.setStep(0)">← Back</button>
