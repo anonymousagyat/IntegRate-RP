@@ -3,33 +3,43 @@ name: Build Custom APK
 on:
   workflow_dispatch:
     inputs:
-      firebase_db_host:
-        description: 'Firebase RTDB host (without https://, e.g. my-rp-default-rtdb.firebaseio.com)'
+      app_name:
+        description: '1. App Name (optional, defaults to Integrate-RP)'
+        required: false
+        type: string
+        default: ''
+      package_name:
+        description: '2. Package Name (optional, e.g. com.myname.rp, defaults to com.integrate.app)'
         required: false
         type: string
         default: ''
       pairing_pin:
-        description: 'Optional 6-digit Pairing PIN (leave blank to pair in app)'
+        description: '3. Pairing PIN (6 digits — MUST match your PC dashboard)'
         required: false
         type: string
         default: ''
-      app_name:
-        description: 'Optional App Name (defaults to Integrate-RP)'
+      broker_url_1:
+        description: '4. Broker URL 1 — Firebase RTDB host (without https://)'
         required: false
         type: string
         default: ''
-      signal_host:
-        description: 'Optional Cloudflare Worker host (without https://)'
+      broker_url_2:
+        description: '5. Broker URL 2 — Cloudflare Worker host (optional, without https://)'
         required: false
         type: string
         default: ''
       direct_url:
-        description: 'Optional Direct URL or IP (e.g. https://your-tunnel.com)'
+        description: '6. Direct URL or IP (optional, e.g. https://your-tunnel.com or 192.168.1.50)'
+        required: false
+        type: string
+        default: ''
+      app_icon_url:
+        description: '7. Logo Image URL (optional — or upload logo.png / logo.jpg / logo.webp to repo root)'
         required: false
         type: string
         default: ''
       zip_password:
-        description: 'Optional ZIP password to lock the APK artifact (or set ZIP_PASSWORD secret)'
+        description: '8. ZIP Password (optional — locks the downloaded APK zip)'
         required: false
         type: string
         default: ''
@@ -46,12 +56,13 @@ jobs:
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
 
-      - name: Inject Custom Relay & Pairing Defaults
+      - name: Inject App Name, Package Name, PIN & Broker URLs
         env:
-          FB_HOST: ${{ inputs.firebase_db_host || secrets.FIREBASE_DB_HOST }}
-          PIN: ${{ inputs.pairing_pin || secrets.PAIRING_PIN }}
           APP_NAME: ${{ inputs.app_name || secrets.APP_NAME }}
-          SIG_HOST: ${{ inputs.signal_host || secrets.SIGNAL_HOST }}
+          PKG_NAME: ${{ inputs.package_name || secrets.PACKAGE_NAME }}
+          PIN: ${{ inputs.pairing_pin || secrets.PAIRING_PIN }}
+          BROKER_1: ${{ inputs.broker_url_1 || secrets.FIREBASE_DB_HOST }}
+          BROKER_2: ${{ inputs.broker_url_2 || secrets.SIGNAL_HOST }}
           DIRECT_URL: ${{ inputs.direct_url || secrets.DIRECT_URL }}
         run: |
           python3 - << 'PY'
@@ -66,25 +77,125 @@ jobs:
           if pin and len(pin) != 6:
               raise SystemExit('pairing_pin must be exactly 6 digits (or left blank)')
 
+          pkg = os.environ.get('PKG_NAME', '').strip()
+          if pkg and not re.match(r'^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$', pkg):
+              raise SystemExit(f'Invalid package_name: {pkg} (example: com.myname.rp)')
+
           updates = {
-              'integrate_firebase_db_host': strip_host(os.environ.get('FB_HOST', '')),
+              'integrate_firebase_db_host': strip_host(os.environ.get('BROKER_1', '')),
+              'integrate_signal_host': strip_host(os.environ.get('BROKER_2', '')),
               'integrate_pairing_pin': pin,
-              'integrate_signal_host': strip_host(os.environ.get('SIG_HOST', '')),
               'integrate_direct_url': os.environ.get('DIRECT_URL', '').strip().rstrip('/'),
           }
           app_name = os.environ.get('APP_NAME', '').strip()
           if app_name:
               updates['app_name'] = app_name
 
-          path = 'android-app/app/src/main/res/values/strings.xml'
-          tree = ET.parse(path)
+          strings_path = 'android-app/app/src/main/res/values/strings.xml'
+          tree = ET.parse(strings_path)
           root = tree.getroot()
           for elem in root.findall('string'):
               name = elem.attrib.get('name')
               if name in updates:
                   elem.text = updates[name]
-          tree.write(path, encoding='utf-8', xml_declaration=False)
+          tree.write(strings_path, encoding='utf-8', xml_declaration=False)
+
+          if pkg:
+              gradle_path = 'android-app/app/build.gradle.kts'
+              with open(gradle_path, 'r', encoding='utf-8') as f:
+                  content = f.read()
+              updated, count = re.subn(
+                  r'(applicationId\s*=\s*")[^"]+(")',
+                  lambda m: f'{m.group(1)}{pkg}{m.group(2)}',
+                  content,
+                  count=1
+              )
+              if count != 1:
+                  raise SystemExit('Could not find applicationId in android-app/app/build.gradle.kts')
+              with open(gradle_path, 'w', encoding='utf-8') as f:
+                  f.write(updated)
+              print('Updated applicationId cleanly.')
+
           print('Injected configuration into strings.xml cleanly.')
+          PY
+
+      - name: Generate Custom App Logo (logo.* or URL)
+        env:
+          ICON_URL: ${{ inputs.app_icon_url || secrets.APP_ICON_URL }}
+        run: |
+          python3 - << 'PY'
+          import glob, io, os, subprocess, sys, urllib.request
+
+          icon_url = os.environ.get('ICON_URL', '').strip()
+          local_candidates = sorted(
+              p for p in glob.glob('logo.*')
+              if os.path.isfile(p)
+          )
+
+          if not icon_url and not local_candidates:
+              print('No custom logo URL or logo.* file found; keeping default icon.')
+              raise SystemExit(0)
+
+          subprocess.check_call([sys.executable, '-m', 'pip', 'install', '--quiet', 'pillow'])
+          from PIL import Image, ImageDraw, ImageOps
+
+          img = None
+          if icon_url:
+              if not icon_url.lower().startswith(('https://', 'http://')):
+                  raise SystemExit('app_icon_url must start with https:// or http://')
+              req = urllib.request.Request(icon_url, headers={'User-Agent': 'IntegRate-RP-Builder'})
+              with urllib.request.urlopen(req, timeout=15) as resp:
+                  data = resp.read()
+              img = Image.open(io.BytesIO(data)).convert('RGBA')
+              print('Loaded custom logo from URL.')
+          else:
+              for path in local_candidates:
+                  try:
+                      img = Image.open(path).convert('RGBA')
+                      print(f'Loaded custom logo from {path}.')
+                      break
+                  except Exception:
+                      continue
+              if img is None:
+                  raise SystemExit(f'Found {local_candidates}, but none could be decoded as an image.')
+
+          w, h = img.size
+          side = min(w, h)
+          left = (w - side) // 2
+          top = (h - side) // 2
+          square = img.crop((left, top, left + side, top + side))
+
+          densities = {
+              'mdpi': (48, 108),
+              'hdpi': (72, 162),
+              'xhdpi': (96, 216),
+              'xxhdpi': (144, 324),
+              'xxxhdpi': (192, 432),
+          }
+
+          res_root = 'android-app/app/src/main/res'
+          for dpi, (legacy_px, fg_px) in densities.items():
+              out_dir = os.path.join(res_root, f'mipmap-{dpi}')
+              os.makedirs(out_dir, exist_ok=True)
+
+              legacy = ImageOps.fit(square, (legacy_px, legacy_px), Image.Resampling.LANCZOS)
+              legacy.save(os.path.join(out_dir, 'ic_launcher.png'), 'PNG')
+
+              mask = Image.new('L', (legacy_px * 4, legacy_px * 4), 0)
+              ImageDraw.Draw(mask).ellipse((0, 0, legacy_px * 4 - 1, legacy_px * 4 - 1), fill=255)
+              mask = mask.resize((legacy_px, legacy_px), Image.Resampling.LANCZOS)
+              round_img = Image.new('RGBA', (legacy_px, legacy_px), (0, 0, 0, 0))
+              round_img.paste(legacy, (0, 0), mask)
+              round_img.save(os.path.join(out_dir, 'ic_launcher_round.png'), 'PNG')
+
+              canvas = Image.new('RGBA', (fg_px, fg_px), (0, 0, 0, 0))
+              safe_px = int(round(fg_px * 0.68))
+              fg_logo = ImageOps.fit(square, (safe_px, safe_px), Image.Resampling.LANCZOS)
+              offset = (fg_px - safe_px) // 2
+              canvas.paste(fg_logo, (offset, offset), fg_logo)
+              canvas.save(os.path.join(out_dir, 'ic_launcher_foreground.png'), 'PNG')
+
+          print('Generated all 5 launcher icon densities cleanly.')
           PY
 
       - name: Build Debug APK

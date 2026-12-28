@@ -230,10 +230,17 @@ IntegRate-RP/
 <summary><strong>🛠️ Building the Android Companion (No Android Studio Needed)</strong></summary>
 
 #### Option 1 — Cloud Build on GitHub (Zero Installs, ~3 Minutes)
-1. Go to `https://github.com/new/import`, paste this repo URL, pick **Private** *(keeps your APK & Firebase URL private)*, and click **Begin import**.
-2. Open the **Actions** tab → click **`I understand my workflows, go ahead and enable them`** *(first time only)*.
-3. On the left sidebar, click **`Build Custom APK`** → click **`Run workflow ▾`** on the right.
-4. Paste your **Firebase host** (and optional 6-digit PIN, app name, Worker host, Direct URL, or ZIP password) and click the green **`Run workflow`** button. *(Power users can store these in **Settings → Secrets → Actions** instead: `FIREBASE_DB_HOST`, `PAIRING_PIN`, `APP_NAME`, `SIGNAL_HOST`, `DIRECT_URL`, `ZIP_PASSWORD`.)*
+1. Go to `https://github.com/new/import`, paste this repo URL, pick **Private** *(keeps your APK & Broker URLs private)*, and click **Begin import**.
+2. *(Optional logo)* On the main **Code** page, click **Add file → Upload files**, upload your square image named **`logo.png`** *(or any `logo.<ext>` image file)* right next to `README.md`, and click **Commit changes**.
+3. Open the **Actions** tab → click **`I understand my workflows, go ahead and enable them`** *(first time only)*.
+4. On the left sidebar, click **`Build Custom APK`** → click **`Run workflow ▾`** on the right and fill in:
+   - **App Name** *(optional, defaults to `Integrate-RP`)*
+   - **Package Name** *(optional, e.g. `com.myname.rp`)*
+   - **Pairing PIN** *(6 digits — must match your PC dashboard)*
+   - **Broker URL 1** *(Firebase RTDB host, without `https://`)*
+   - **Broker URL 2** *(optional Cloudflare Worker host, without `https://`)*
+   - **Direct URL / IP**, **Logo Image URL**, and **ZIP Password** *(all optional)*
+   *(Power users can store these in **Settings → Secrets → Actions** instead: `APP_NAME`, `PACKAGE_NAME`, `PAIRING_PIN`, `FIREBASE_DB_HOST`, `SIGNAL_HOST`, `DIRECT_URL`, `APP_ICON_URL`, `ZIP_PASSWORD`.)*
 5. Wait ~2–3 minutes for the green checkmark → scroll to **Artifacts** → download **`IntegRate-RP-Custom-APK`** *(auto-deleted after 24 hours)*.
 
 #### Option 2 — Build Locally from Source
