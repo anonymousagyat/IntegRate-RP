@@ -1168,11 +1168,13 @@ function getAllNetworkInterfaces() {
     const vpn = [];
     for (const name of Object.keys(interfaces)) {
         const lower = name.toLowerCase();
-        if (lower.includes('vethernet') || lower.includes('wsl') || lower.includes('hyper-v') || lower.includes('vmware') || lower.includes('virtualbox')) {
+        if (lower.includes('vethernet') || lower.includes('wsl') || lower.includes('hyper-v') || lower.includes('vmware') || lower.includes('virtualbox') || lower.includes('host-only')) {
             continue;
         }
         for (const iface of interfaces[name]) {
             if (iface.family !== 'IPv4' || iface.internal || iface.address.startsWith('169.254.')) continue;
+            // Skip VirtualBox default Host-Only subnet (unreachable from phones on Wi-Fi)
+            if (iface.address.startsWith('192.168.56.')) continue;
             const parts = iface.address.split('.').map(Number);
             const isCgnat100 = parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127;
             if (lower.includes('tailscale') || isCgnat100) {
@@ -1184,6 +1186,12 @@ function getAllNetworkInterfaces() {
             }
         }
     }
+    // Prefer Wi-Fi / WLAN adapters first so nets.lan[0] is the phone-reachable router IP
+    lan.sort((a, b) => {
+        const aWifi = /wi-?fi|wlan|wireless/i.test(a.name) ? 0 : 1;
+        const bWifi = /wi-?fi|wlan|wireless/i.test(b.name) ? 0 : 1;
+        return aWifi - bWifi;
+    });
     return { lan, tailscale, vpn };
 }
 
@@ -1680,14 +1688,44 @@ function triggerWakePhoneBeacons(targetDevId = null) {
     triggerOnDemandProbe(targetDevId);
 }
 
+let lanBeaconTimer = null;
+
+function syncLanBeaconLoop() {
+    if (phoneConfig.networkMode === 'lan') {
+        initUdpSocket();
+        dispatchLanUdpBeacon();
+        if (!lanBeaconTimer) {
+            lanBeaconTimer = setInterval(() => {
+                if (phoneConfig.networkMode !== 'lan') {
+                    clearInterval(lanBeaconTimer);
+                    lanBeaconTimer = null;
+                    return;
+                }
+                const hasOpenPhone = activePhoneWs && activePhoneWs.readyState === WebSocket.OPEN;
+                if (!hasOpenPhone) {
+                    dispatchLanUdpBeacon();
+                }
+            }, 5000);
+        }
+    } else if (lanBeaconTimer) {
+        clearInterval(lanBeaconTimer);
+        lanBeaconTimer = null;
+    }
+}
+
 function startUdpBeacon() {
     initUdpSocket();
+    syncLanBeaconLoop();
 }
 
 function stopUdpBeacon() {
     if (activeProbeTimer) {
         clearInterval(activeProbeTimer);
         activeProbeTimer = null;
+    }
+    if (lanBeaconTimer) {
+        clearInterval(lanBeaconTimer);
+        lanBeaconTimer = null;
     }
     activeProbeTargetId = null;
     if (udpBeaconSocket) {
@@ -7007,6 +7045,7 @@ function applyNetworkModeEngine() {
         console.log(`[Network Engine] Active mode: ${mode} (Connect URL: ${getEffectiveConnectUrl() || 'local/auto'})`);
         broadcastToBrowsers({ type: 'setup_updated', setupState: buildSetupStateSnapshot(true) });
     }
+    syncLanBeaconLoop();
 }
 
 function downloadFileWithRedirects(urlStr, destPath, redirectsLeft = 6) {

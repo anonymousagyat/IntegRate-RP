@@ -254,6 +254,20 @@
             });
         }
         if (qrImg) {
+            const fallbackEl = document.getElementById('setupQrFallback');
+            qrImg.onload = () => {
+                qrImg.style.display = 'block';
+                if (fallbackEl) fallbackEl.style.display = 'none';
+            };
+            qrImg.onerror = () => {
+                qrImg.style.display = 'none';
+                if (fallbackEl) {
+                    fallbackEl.style.display = 'flex';
+                    fallbackEl.innerText = location.hostname === 'localhost' || location.hostname === '127.0.0.1'
+                        ? 'QR unavailable. Click Refresh QR / URL.'
+                        : 'Open http://localhost:2018 on the PC to view QR.';
+                }
+            };
             qrImg.src = `/api/setup/qr.svg?t=${Date.now()}`;
         }
     }
@@ -749,8 +763,9 @@
 
                         <div class="setup-step-panel" id="setupStepPanel2">
                             <div style="display:grid; grid-template-columns: 230px 1fr; gap:18px; align-items:center;" class="setup-pair-grid">
-                                <div style="background:#FFFFFF; border:3px solid #F59E0B; border-radius:12px; padding:10px; display:flex; align-items:center; justify-content:center;">
+                                <div style="background:#FFFFFF; border:3px solid #F59E0B; border-radius:12px; padding:10px; display:flex; align-items:center; justify-content:center; width:200px; height:200px;">
                                     <img id="setupQrImg" alt="Pairing QR Code" style="width:200px; height:200px; display:block;">
+                                    <div id="setupQrFallback" style="display:none; width:100%; height:100%; align-items:center; justify-content:center; text-align:center; font-size:12px; font-weight:600; color:#334155; padding:12px; box-sizing:border-box;"></div>
                                 </div>
                                 <div style="display:flex; flex-direction:column; gap:10px; min-width:0;">
                                     <div>
