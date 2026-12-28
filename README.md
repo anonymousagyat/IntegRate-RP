@@ -40,6 +40,7 @@
   <a href="#visual-showcase"><strong>Visual Showcase</strong></a> &nbsp;·&nbsp;
   <a href="#downloads"><strong>Downloads</strong></a> &nbsp;·&nbsp;
   <a href="#quick-start"><strong>Quick Start</strong></a> &nbsp;·&nbsp;
+  <a href="docs/SETUP_GUIDE.md"><strong>Full Setup Guide</strong></a> &nbsp;·&nbsp;
   <a href="#architecture--network-engines"><strong>6 Network Engines</strong></a> &nbsp;·&nbsp;
   <a href="#core-capabilities"><strong>Capabilities</strong></a> &nbsp;·&nbsp;
   <a href="#technical-reference"><strong>Self-Hosting & Docs</strong></a>
@@ -56,7 +57,7 @@
 ---
 
 > [!NOTE]
-> **First-Run Pairing & Optional Dashboard Password:** On first launch, the PC Setup Wizard opens automatically without requiring a password until you configure `RP_DASHBOARD_PASSWORD` (env) or `dashboardPassword` in `pc-controller/config.json`. Your Android APK connects automatically using the matching **6-digit PIN** and **Firebase Host** (or Direct URL / Worker Host) baked in via **GitHub Actions → Build Custom APK** (or `android-app/app/src/main/res/values/strings.xml`).
+> **First-Run Pairing & Optional Dashboard Password:** On first launch, the PC Setup Wizard opens automatically without requiring a password until you configure `RP_DASHBOARD_PASSWORD` (env) or `dashboardPassword` in `pc-controller/config.json`. Your Android APK connects automatically using the matching **6-digit PIN** and **Firebase Host** (or Direct URL / Worker Host) baked in via **GitHub Actions → Build Custom APK** (or `android-app/app/src/main/res/values/strings.xml`). See the complete step-by-step **[Networking Config & Custom APK Build Guide](docs/SETUP_GUIDE.md)**.
 
 ## Visual Showcase
 
