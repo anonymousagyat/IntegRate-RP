@@ -1396,7 +1396,6 @@ function publishTunnelToBroker(force = false) {
         type: "tunnel_ready",
         url: effectiveUrl,
         pairingPin: phoneConfig.pairingPin,
-        deviceToken: phoneConfig.deviceToken,
         pcName: os.hostname(),
         fps: 30,
         updatedAt: now,

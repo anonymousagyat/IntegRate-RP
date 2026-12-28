@@ -230,8 +230,16 @@ IntegRate-RP/
 </details>
 
 <details>
-<summary><strong>🛠️ Building the Android Companion from Source</strong></summary>
+<summary><strong>🛠️ Building the Android Companion (No Android Studio Needed)</strong></summary>
 
+#### Option 1 — Cloud Build on GitHub (Zero Installs, ~3 Minutes)
+1. Go to `https://github.com/new/import`, paste this repo URL, pick **Private** *(keeps your APK & Firebase URL private)*, and click **Begin import**.
+2. Open the **Actions** tab → click **`I understand my workflows, go ahead and enable them`** *(first time only)*.
+3. On the left sidebar, click **`Build Custom APK`** → click **`Run workflow ▾`** on the right.
+4. Paste your **Firebase host** (and optional 6-digit PIN, app name, Worker host, Direct URL, or ZIP password) and click the green **`Run workflow`** button. *(Power users can store these in **Settings → Secrets → Actions** instead: `FIREBASE_DB_HOST`, `PAIRING_PIN`, `APP_NAME`, `SIGNAL_HOST`, `DIRECT_URL`, `ZIP_PASSWORD`.)*
+5. Wait ~2–3 minutes for the green checkmark → scroll to **Artifacts** → download **`IntegRate-RP-Custom-APK`** *(auto-deleted after 24 hours)*.
+
+#### Option 2 — Build Locally from Source
 Requires **JDK 17** and Android SDK Platform `35`:
 
 ```powershell

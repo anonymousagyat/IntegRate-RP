@@ -1,0 +1,115 @@
+name: Build Custom APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      firebase_db_host:
+        description: 'Firebase RTDB host (without https://, e.g. my-rp-default-rtdb.firebaseio.com)'
+        required: false
+        type: string
+        default: ''
+      pairing_pin:
+        description: 'Optional 6-digit Pairing PIN (leave blank to pair in app)'
+        required: false
+        type: string
+        default: ''
+      app_name:
+        description: 'Optional App Name (defaults to Integrate-RP)'
+        required: false
+        type: string
+        default: ''
+      signal_host:
+        description: 'Optional Cloudflare Worker host (without https://)'
+        required: false
+        type: string
+        default: ''
+      direct_url:
+        description: 'Optional Direct URL or IP (e.g. https://your-tunnel.com)'
+        required: false
+        type: string
+        default: ''
+      zip_password:
+        description: 'Optional ZIP password to lock the APK artifact (or set ZIP_PASSWORD secret)'
+        required: false
+        type: string
+        default: ''
+
+jobs:
+  build-apk:
+    name: Build Personalized Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Inject Custom Relay & Pairing Defaults
+        env:
+          FB_HOST: ${{ inputs.firebase_db_host || secrets.FIREBASE_DB_HOST }}
+          PIN: ${{ inputs.pairing_pin || secrets.PAIRING_PIN }}
+          APP_NAME: ${{ inputs.app_name || secrets.APP_NAME }}
+          SIG_HOST: ${{ inputs.signal_host || secrets.SIGNAL_HOST }}
+          DIRECT_URL: ${{ inputs.direct_url || secrets.DIRECT_URL }}
+        run: |
+          python3 - << 'PY'
+          import os, re, xml.etree.ElementTree as ET
+
+          def strip_host(v):
+              v = v.strip()
+              v = re.sub(r'^https?://', '', v, flags=re.I)
+              return v.rstrip('/')
+
+          pin = re.sub(r'\D', '', os.environ.get('PIN', ''))
+          if pin and len(pin) != 6:
+              raise SystemExit('pairing_pin must be exactly 6 digits (or left blank)')
+
+          updates = {
+              'integrate_firebase_db_host': strip_host(os.environ.get('FB_HOST', '')),
+              'integrate_pairing_pin': pin,
+              'integrate_signal_host': strip_host(os.environ.get('SIG_HOST', '')),
+              'integrate_direct_url': os.environ.get('DIRECT_URL', '').strip().rstrip('/'),
+          }
+          app_name = os.environ.get('APP_NAME', '').strip()
+          if app_name:
+              updates['app_name'] = app_name
+
+          path = 'android-app/app/src/main/res/values/strings.xml'
+          tree = ET.parse(path)
+          root = tree.getroot()
+          for elem in root.findall('string'):
+              name = elem.attrib.get('name')
+              if name in updates:
+                  elem.text = updates[name]
+          tree.write(path, encoding='utf-8', xml_declaration=False)
+          print('Injected configuration into strings.xml cleanly.')
+          PY
+
+      - name: Build Debug APK
+        working-directory: android-app
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Package APK Artifact
+        id: pkg
+        env:
+          ZIP_PASS: ${{ inputs.zip_password || secrets.ZIP_PASSWORD }}
+        run: |
+          mkdir -p out-apk
+          if [ -n "$ZIP_PASS" ]; then
+            zip -j -P "$ZIP_PASS" out-apk/IntegRate-RP-Custom-APK-locked.zip android-app/app/build/outputs/apk/debug/app-debug.apk
+            echo "path=out-apk/IntegRate-RP-Custom-APK-locked.zip" >> "$GITHUB_OUTPUT"
+          else
+            cp android-app/app/build/outputs/apk/debug/app-debug.apk out-apk/app-debug.apk
+            echo "path=out-apk/app-debug.apk" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload Custom APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: IntegRate-RP-Custom-APK
+          path: ${{ steps.pkg.outputs.path }}
+          retention-days: 1
