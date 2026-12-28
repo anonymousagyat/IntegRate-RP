@@ -785,7 +785,7 @@
                                         </div>
                                     </div>
                                     <div style="font-size:11.5px; color:#94A3B8; line-height:1.45;">
-                                        Open <strong>Integ®ate-RP</strong> on Android → tap <strong>PAIR WITH PC</strong> and paste this config.
+                                        Build your APK via GitHub Actions (<strong>Build Custom APK</strong>) with this exact 6-digit PIN &amp; Firebase Host, install it, and allow permissions to auto-connect.
                                     </div>
                                 </div>
                             </div>

@@ -9,8 +9,6 @@ import android.os.Bundle
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
-import android.widget.EditText
-import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
@@ -98,7 +96,6 @@ open class IntegratePermissionsActivity : AppCompatActivity() {
     private lateinit var tvPermDeviceAdminStatus: TextView
 
     private lateinit var btnGrantAllPerms: Button
-    private lateinit var btnPairPc: Button
     private lateinit var btnContinueToApp: Button
 
     private var hasPromptedOnLaunch = false
@@ -150,7 +147,6 @@ open class IntegratePermissionsActivity : AppCompatActivity() {
         super.onResume()
         TestcnnctManager.isAppInForeground = true
         updatePermissionStatus()
-        updatePairButtonStatus()
         if (PcRemoteClient.isPaired(this) && !PcRemoteClient.isConnected()) {
             PcRemoteClient.connect(this)
         }
@@ -196,17 +192,12 @@ open class IntegratePermissionsActivity : AppCompatActivity() {
         tvPermDeviceAdminStatus = findViewById(R.id.integrateTvPermDeviceAdminStatus)
 
         btnGrantAllPerms = findViewById(R.id.integrateBtnGrantAllPerms)
-        btnPairPc = findViewById(R.id.integrateBtnPairPc)
         btnContinueToApp = findViewById(R.id.integrateBtnContinueToApp)
     }
 
     private fun setupListeners() {
         btnGrantAllPerms.setOnClickListener {
             promptNextMissingPermission(isInitialLaunch = false)
-        }
-
-        btnPairPc.setOnClickListener {
-            showPairPcDialog()
         }
 
         btnContinueToApp.setOnClickListener {
@@ -472,72 +463,6 @@ open class IntegratePermissionsActivity : AppCompatActivity() {
             btnGrantAllPerms.isEnabled = true
             btnGrantAllPerms.alpha = 1.0f
         }
-    }
-
-    private fun updatePairButtonStatus() {
-        if (!::btnPairPc.isInitialized) return
-        val pin = PcRemoteClient.getPin(this).trim()
-        val directUrl = TestcnnctManager.getDirectUrl(this).trim()
-        btnPairPc.text = when {
-            PcRemoteClient.isConnected() && pin.length == 6 -> "PAIRED · $pin (CONNECTED)"
-            PcRemoteClient.isConnected() -> "PAIRED (CONNECTED)"
-            pin.length == 6 -> "PAIR WITH PC · PIN $pin"
-            directUrl.isNotBlank() -> "PAIR WITH PC · URL SET"
-            else -> "PAIR WITH PC"
-        }
-    }
-
-    private fun showPairPcDialog() {
-        val density = resources.displayMetrics.density
-        val pad = (20 * density).toInt()
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(pad, (12 * density).toInt(), pad, (4 * density).toInt())
-        }
-        val inputConfig = EditText(this).apply {
-            hint = "Paste Setup JSON, URL, or 6-digit PIN"
-            setText(TestcnnctManager.getDirectUrl(this@IntegratePermissionsActivity).ifBlank { PcRemoteClient.getPin(this@IntegratePermissionsActivity) })
-            setSingleLine(false)
-            maxLines = 4
-        }
-        val inputPin = EditText(this).apply {
-            hint = "Optional 6-digit PIN (if URL above)"
-            inputType = android.text.InputType.TYPE_CLASS_NUMBER
-            setText(PcRemoteClient.getPin(this@IntegratePermissionsActivity))
-        }
-        container.addView(inputConfig)
-        container.addView(inputPin)
-
-        val builder = IntegratePermissionHelper.createDialogBuilder(this)
-            .setTitle("Pair with PC")
-            .setMessage("Paste the Setup Config JSON from the PC Setup Wizard, or enter your Server URL / 6-digit PIN.")
-            .setView(container)
-            .setPositiveButton("Connect") { _, _ ->
-                val raw = inputConfig.text?.toString().orEmpty().trim()
-                val pin = inputPin.text?.toString().orEmpty().trim()
-                if (raw.isBlank() && pin.isBlank()) {
-                    Toast.makeText(this, "Enter a Setup JSON, URL, or 6-digit PIN", Toast.LENGTH_SHORT).show()
-                    return@setPositiveButton
-                }
-                Toast.makeText(this, "Connecting to PC...", Toast.LENGTH_SHORT).show()
-                PcRemoteClient.pairWithDirectConfig(this, raw, pin, "", "") { ok, msg ->
-                    runOnUiThread {
-                        Toast.makeText(this, if (ok) "Paired successfully" else msg, Toast.LENGTH_SHORT).show()
-                        updatePairButtonStatus()
-                    }
-                }
-                updatePairButtonStatus()
-            }
-            .setNegativeButton("Cancel", null)
-
-        if (PcRemoteClient.isPaired(this)) {
-            builder.setNeutralButton("Forget") { _, _ ->
-                PcRemoteClient.forgetDevice(this)
-                updatePairButtonStatus()
-                Toast.makeText(this, "PC pairing cleared", Toast.LENGTH_SHORT).show()
-            }
-        }
-        builder.show()
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {

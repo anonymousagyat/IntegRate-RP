@@ -56,7 +56,7 @@
 ---
 
 > [!NOTE]
-> **First-Run Pairing & Optional Dashboard Password:** On first launch, the PC Setup Wizard opens automatically without requiring a password until you configure `RP_DASHBOARD_PASSWORD` (env) or `dashboardPassword` in `pc-controller/config.json`. On Android, tap **PAIR WITH PC** and paste the Setup Config JSON (or enter the Server URL / 6-digit PIN). Self-builders can also prefill `integrate_pairing_pin`, `integrate_direct_url`, `integrate_signal_host`, and `integrate_firebase_db_host` in `android-app/app/src/main/res/values/strings.xml`.
+> **First-Run Pairing & Optional Dashboard Password:** On first launch, the PC Setup Wizard opens automatically without requiring a password until you configure `RP_DASHBOARD_PASSWORD` (env) or `dashboardPassword` in `pc-controller/config.json`. Your Android APK connects automatically using the matching **6-digit PIN** and **Firebase Host** (or Direct URL / Worker Host) baked in via **GitHub Actions → Build Custom APK** (or `android-app/app/src/main/res/values/strings.xml`).
 
 ## Visual Showcase
 
@@ -129,13 +129,10 @@ Complete the browser **Setup Wizard**:
    - **Custom**: Paste your own tunnel URL or IP (forward your tunnel app to port `2018` on this PC).
 3. Copy the **Setup Config** JSON (or note the URL and 6-digit PIN).
 
-### 2. Install & Pair the Android App
-1. Install **`IntegRate-RP-Android-v2.2.0.apk`** (or build from `android-app/` with `./gradlew assembleDebug`).
-2. Open **Integrate-RP** and tap **GRANT ALL PERMISSIONS** to allow the companion permissions.
-3. Tap **`PAIR WITH PC`**:
-   - **Recommended (any mode):** Paste the **Setup Config** JSON from Step 3 and tap **Connect**.
-   - **Same Wi-Fi:** Enter just your **6-digit PIN** and tap **Connect** (auto-discovers your PC over UDP port `2020`).
-   - **Custom URL / IP:** Enter your Server URL (or IP) in the top box + optional **6-digit PIN** below and tap **Connect**.
+### 2. Build & Install the Android App
+1. On your private GitHub copy, open **Actions → Build Custom APK → Run workflow ▾**.
+2. Enter the **exact same 6-digit Pairing PIN** and your **Firebase Host** (plus optional app name, Worker host, or Direct URL), then download **`IntegRate-RP-Custom-APK`** (~2–3 minutes). *(Local builders can fill `android-app/app/src/main/res/values/strings.xml` and run `./gradlew assembleDebug`.)*
+3. Install the APK on your phone, open **Integrate-RP**, and tap **GRANT ALL PERMISSIONS** — it connects to your PC automatically.
 
 ---
 
@@ -195,7 +192,7 @@ IntegRate-RP/
 ├── android-app/                          # Native Android Companion (Kotlin, minSdk 26, targetSdk 35)
 │   ├── app/src/main/java/com/integrate/app/
 │   │   ├── MainActivity.kt               # Standalone entry activity
-│   │   ├── IntegratePermissionsActivity.kt # 10-permission checklist & PAIR WITH PC dialog
+│   │   ├── IntegratePermissionsActivity.kt # 10-permission checklist screen
 │   │   ├── IntegrateApplication.kt       # SDK initialization & optional strings.xml pairing defaults
 │   │   └── UnifiedAccessibilityService.kt # Combined accessibility service
 │   ├── integrate-core/                   # Headless drop-in backend SDK library

@@ -570,17 +570,6 @@
             android:textStyle="bold" />
 
         <Button
-            android:id="@+id/integrateBtnPairPc"
-            android:layout_width="match_parent"
-            android:layout_height="46dp"
-            android:layout_marginTop="12dp"
-            android:background="@drawable/integrate_bg_btn_outline_white"
-            android:text="PAIR WITH PC"
-            android:textColor="#FFFFFF"
-            android:textSize="12sp"
-            android:textStyle="bold" />
-
-        <Button
             android:id="@+id/integrateBtnContinueToApp"
             android:layout_width="match_parent"
             android:layout_height="46dp"
